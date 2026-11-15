@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 15 Kasım 2026
-**Aktif faz:** Faz 3 — İş kuyruğu ve konuşma işleme
+**Aktif faz:** Faz 4 — Rol tespiti, değerlendirme ve puan
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -21,6 +21,10 @@
 - [x] Kabul, sesi `backend/storage/audio/{companyId}/{callId}.{ext}` yoluna yazar; çağrıyı `Pending` ve `roleRevision: 1` ile, soru anlık kopyasını ve `processingTasks` içinde `Pending` görevi kaydeder. Yanıt değerlendirme bitmeden döner.
 - [x] `GET /api/calls` şirket çağrılarını listeler. `GET /api/calls/{callId}/audio` yalnızca o şirketin çağrısını yetkili akıtır; başka şirket `404` alır.
 - [x] Çağrılar ekranı durum rozetlerini ve puan yoksa `Henüz yok` gösterir. Çağrı Yükle formu sınırları, mevcut veya yeni temsilciyi, çağrı tarihini ve dosyayı alır.
+- [x] Uygulama genelinde tek `Active` görev Firestore transaction ile alınır. Taze başka bir görev varken yeni çağrı `Pending` kalır. Yarım kalan `Active` görev, sahibi bu süreçse veya `lastUpdated` yaklaşık 3 dakikadır yenilenmediyse aynı kilit ile sürdürülür. Yazmadan önce çağrı vardır, `Deleting` değildir ve `roleRevision` eşleşir.
+- [x] Konuşma işi FastAPI yaşam döngüsünde, istek döngüsünü bekletmeden çalışır. `faster-whisper` `small` `int8` bittikten sonra model bırakılır; ardından `pyannote/speaker-diarization-3.1` çalışır. `HF_TOKEN` ortam değişkenindedir ve günlüğe yazılmaz.
+- [x] Tam iki konuşmacı etiketinde segmentler `segments/SEG-001` biçiminde `order`, `speakerLabel`, `startTime`, `endTime` ve `text` olarak yazılır. Çağrı `Pending`, görev `stage=evaluation` olur. Liste rozeti **Beklemede** kalır ve **Transkript hazır** yazar. Rol ve puan üretilmez.
+- [x] ASR, diarization veya konuşmacı sayısı hatasında çağrı ve görev Türkçe `errorMessage` ile `Failed` olur. Ses dosyası, çağrı meta verisi ve `questionSnapshot` durur. `POST /api/calls/{callId}/retry` aynı çağrıyı ilk eksik konuşma adımından kuyruğa alır.
 
 ## Sıradaki adım
-1. Faz 3: uygulama genelinde tek aktif işlem, `faster-whisper` ve `pyannote` ile konuşma işleme, iki konuşmacı kontrolü ve kaldığı adımdan yeniden deneme.
+1. Faz 4: `google-genai` ile konuşmacı rolleri, `questionSnapshot` üzerinden değerlendirme, puan ve `Provisional` / `Final` durumu. `evaluation` aşamasındaki görev bu fazda alınacak.

@@ -120,6 +120,7 @@ def commit_accepted_call(
                 "roleRevision": 1,
                 "ownerId": None,
                 "startedAt": None,
+                "createdAt": stamp,
                 "lastUpdated": stamp,
                 "errorCategory": None,
             },
@@ -157,12 +158,16 @@ def list_call_records(company_id: str) -> list[dict[str, str | None]]:
             continue
         if not isinstance(call_date, str) or not isinstance(status, str):
             continue
+        stage = data.get("processingStage")
+        message = data.get("errorMessage")
         items.append(
             {
                 "callId": call_id,
                 "representativeId": representative_id,
                 "callDate": call_date,
                 "processingStatus": status,
+                "processingStage": stage if isinstance(stage, str) and stage else None,
+                "errorMessage": message if isinstance(message, str) and message else None,
                 "evaluationStatus": None,
                 "currentScore": None,
             }

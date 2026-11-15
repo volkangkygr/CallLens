@@ -12,6 +12,7 @@ from repositories.calls import (
     get_call_record,
     list_call_records,
 )
+from repositories.tasks import RetryNotAllowed, requeue_failed_call
 from repositories.questions import list_question_records
 from repositories.representatives import (
     get_representative_record,
@@ -34,6 +35,8 @@ MSG_NAME = "Yeni temsilci için ad gerekli."
 MSG_NO_QUESTIONS = "Yükleme için şirkette en az bir değerlendirme sorusu olmalıdır."
 MSG_CALL_MISSING = "Çağrı bulunamadı."
 MSG_AUDIO_MISSING = "Ses dosyası bulunamadı."
+MSG_RETRY_STATE = "Yalnızca başarısız çağrılar yeniden denenebilir."
+MSG_RETRY_BUSY = "Bu çağrı için açık bir işlem var."
 
 
 class CallNotFoundError(Exception):
@@ -44,6 +47,13 @@ class CallNotFoundError(Exception):
 class AudioMissingError(Exception):
     def __init__(self) -> None:
         super().__init__(MSG_AUDIO_MISSING)
+
+
+class RetryRejected(Exception):
+    def __init__(self, detail: str, status_code: int) -> None:
+        self.detail = detail
+        self.status_code = status_code
+        super().__init__(detail)
 
 
 class ParsedUpload(NamedTuple):
@@ -156,6 +166,30 @@ def store_upload(prepared: PreparedUpload, temp_path: Path) -> CallResponse:
         final_path.unlink(missing_ok=True)
         raise
     return CallResponse.model_validate(saved)
+
+
+def retry_failed_call(company_id: str, call_id: str) -> CallResponse:
+    try:
+        saved = requeue_failed_call(company_id, call_id)
+    except RetryNotAllowed as error:
+        if error.reason == "missing":
+            raise CallNotFoundError from None
+        if error.reason == "busy":
+            raise RetryRejected(MSG_RETRY_BUSY, 409) from None
+        raise RetryRejected(MSG_RETRY_STATE, 422) from None
+    representative_id = saved["representativeId"]
+    if not isinstance(representative_id, str) or not representative_id:
+        raise RetryRejected(MSG_RETRY_STATE, 422)
+    try:
+        existing = get_representative_record(company_id, representative_id)
+    except Exception:
+        existing = None
+    if existing is None:
+        name = representative_id
+    else:
+        stored = existing.get("name")
+        name = stored.strip() if isinstance(stored, str) and stored.strip() else representative_id
+    return CallResponse.model_validate({**saved, "representativeName": name})
 
 
 def open_call_audio(company_id: str, call_id: str) -> tuple[Path, str]:

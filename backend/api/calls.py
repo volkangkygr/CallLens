@@ -13,11 +13,13 @@ from services.calls import (
     MSG_CALL_MISSING,
     AudioMissingError,
     CallNotFoundError,
+    RetryRejected,
     list_calls,
     new_incoming_path,
     open_call_audio,
     parse_upload_fields,
     prepare_upload,
+    retry_failed_call,
     store_upload,
 )
 
@@ -70,6 +72,22 @@ async def post_call(
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+
+
+@router.post("/{call_id}/retry", response_model=CallResponse)
+async def retry_call(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallResponse:
+    try:
+        return retry_failed_call(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except RetryRejected as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=call_retry_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
 
 
 @router.get("/{call_id}/audio")

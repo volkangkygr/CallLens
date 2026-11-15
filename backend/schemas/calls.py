@@ -12,5 +12,7 @@ class CallResponse(BaseModel):
     representativeName: str
     callDate: str
     processingStatus: str
+    processingStage: str | None = None
+    errorMessage: str | None = None
     evaluationStatus: str | None = None
     currentScore: float | None = None

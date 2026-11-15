@@ -1,3 +1,4 @@
+import asyncio
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -10,13 +11,24 @@ from api.questions import router as questions_router
 from api.representatives import router as representatives_router
 from core.config import ensure_audio_dir
 from core.firebase import init_firebase_for_startup
+from workers.loop import run_worker
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_audio_dir()
     init_firebase_for_startup()
-    yield
+    stop = asyncio.Event()
+    worker = asyncio.create_task(run_worker(stop))
+    try:
+        yield
+    finally:
+        stop.set()
+        worker.cancel()
+        try:
+            await worker
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(title="CallLens", lifespan=lifespan)

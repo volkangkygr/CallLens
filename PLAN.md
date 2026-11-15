@@ -23,10 +23,10 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Çağrı listesi ve yükleme formu. Rozetler `.cursorrules` içindeki durum eşlemesini kullanır.
 
 ## Faz 3: İş kuyruğu ve konuşma işleme (UC-04 adım 5–6, FR-06)
-- [ ] Firestore transaction ile uygulama genelinde tek `Active` görev. İkinci çağrı `Pending` kalır. İşçi yeniden başlayınca yarım görevi aynı kilit kuralıyla sürdürür.
-- [ ] M1 bütçesi: `faster-whisper` `small` `int8`, ardından `pyannote.audio`. İkisi birden kalıcı yüklenmez. `medium` ve `large` kullanılmaz.
-- [ ] İki konuşmacı etiketi yoksa değerlendirme başlamaz; çağrı açıklamayla `Failed` olur. Transkript segmentleri `segments/{segmentId}` altındadır. Roller segment metnine gömülmez.
-- [ ] Başarısız adım ara çıktıyı silmez. Yeniden deneme aynı `callId` ile ilk eksik adımdan kuyruğa girer (SC-10).
+- [x] Firestore transaction ile uygulama genelinde tek `Active` görev. İkinci çağrı `Pending` kalır. İşçi yeniden başlayınca yarım görevi aynı kilit kuralıyla sürdürür.
+- [x] M1 bütçesi: `faster-whisper` `small` `int8`, ardından `pyannote.audio`. İkisi birden kalıcı yüklenmez. `medium` ve `large` kullanılmaz.
+- [x] İki konuşmacı etiketi yoksa değerlendirme başlamaz; çağrı açıklamayla `Failed` olur. Transkript segmentleri `segments/{segmentId}` altındadır. Roller segment metnine gömülmez.
+- [x] Başarısız adım ara çıktıyı silmez. Yeniden deneme aynı `callId` ile ilk eksik adımdan kuyruğa girer (SC-10).
 
 ## Faz 4: Rol tespiti, değerlendirme ve puan (UC-04 adım 6–8, SC-11)
 - [ ] `google-genai` yapılandırılmış çıktı ile konuşmacı rolleri: `Customer`, `Representative` veya `Role Review`. Rol kurulamazsa puan yoktur ve yuva bırakılır.

@@ -41,11 +41,19 @@ function formatCallDate(value) {
   return `${match[3]}.${match[2]}.${match[1]}`;
 }
 
+function needsStatusPoll(call) {
+  if (call.processingStatus === "Processing") {
+    return true;
+  }
+  return call.processingStatus === "Pending" && call.processingStage !== "evaluation";
+}
+
 export default function CallsPage() {
   const { user } = useOutletContext();
   const [calls, setCalls] = useState([]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
+  const [retryingId, setRetryingId] = useState("");
 
   const loadCalls = useCallback(async () => {
     const token = await user.getIdToken();
@@ -71,6 +79,32 @@ export default function CallsPage() {
       active = false;
     };
   }, [loadCalls]);
+
+  useEffect(() => {
+    if (!calls.some(needsStatusPoll)) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      loadCalls().catch((error) => {
+        setPageError(error.message || "Çağrılar yüklenemedi.");
+      });
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [calls, loadCalls]);
+
+  async function retryCall(callId) {
+    setRetryingId(callId);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      await apiRequest(`/api/calls/${callId}/retry`, { token, method: "POST" });
+      await loadCalls();
+    } catch (error) {
+      setPageError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setRetryingId("");
+    }
+  }
 
   return (
     <section>
@@ -113,7 +147,7 @@ export default function CallsPage() {
                 const badge = callBadge(call);
                 return (
                   <tr key={call.callId} className="border-b border-slate-100 last:border-0">
-                    <td className="px-4 py-3 font-medium text-slate-900">{call.callId}</td>
+                    <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{call.callId}</td>
                     <td className="px-4 py-3 text-slate-800">
                       {call.representativeName}
                       <span className="mt-0.5 block text-xs text-slate-500">
@@ -129,8 +163,25 @@ export default function CallsPage() {
                           {badge.label}
                         </span>
                       ) : null}
+                      {call.processingStatus === "Pending" &&
+                      call.processingStage === "evaluation" ? (
+                        <span className="mt-1 block text-xs text-slate-500">Transkript hazır</span>
+                      ) : null}
+                      {call.processingStatus === "Failed" && call.errorMessage ? (
+                        <p className="mt-1 max-w-xs text-xs text-red-700">{call.errorMessage}</p>
+                      ) : null}
+                      {call.processingStatus === "Failed" ? (
+                        <button
+                          type="button"
+                          className="mt-2 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-800 disabled:opacity-60"
+                          onClick={() => retryCall(call.callId)}
+                          disabled={retryingId === call.callId}
+                        >
+                          {retryingId === call.callId ? "Deneniyor" : "Yeniden dene"}
+                        </button>
+                      ) : null}
                     </td>
-                    <td className="px-4 py-3 text-slate-700">{scoreLabel(call.currentScore)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-slate-700">{scoreLabel(call.currentScore)}</td>
                   </tr>
                 );
               })}
