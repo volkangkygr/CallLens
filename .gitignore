@@ -228,3 +228,6 @@ node_modules/
 # Firebase & Secrets
 *serviceAccount*.json
 serviceAccountKey.json
+
+# Local call recordings (Spark-plan deviation from SDD Cloud Storage; NFR-13)
+backend/storage/

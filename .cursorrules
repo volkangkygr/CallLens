@@ -1,0 +1,113 @@
+# CallLens — Proje Kuralları
+
+Bu dosya, `docs/RAD.md` ve `docs/SDD.md` ile birlikte uygulamanın bağlayıcı kaynağıdır. Çelişki olursa önce RAD iş kuralları (BR-01–BR-08) ve fonksiyonel gereksinimler, sonra SDD mimarisi geçerlidir. Aşağıdaki ses deposu kararı, SDD’deki Cloud Storage maddesinin bilinçli ve belgelenmiş sapmasıdır.
+
+## 1. Kapsam
+- CallLens, Türkçe müşteri hizmetleri çağrılarının yapay zeka destekli kalite değerlendirmesidir (Işık Üniversitesi COMP/SOFT 4902/4912).
+- Birincil aktör şirket değerlendiricisidir. Sistem istihdam veya disiplin kararı vermez.
+- Desteklenen girdi: tek tek yüklenen, en fazla 10 dakika, en fazla 50 MB, iki konuşmacılı MP3 veya WAV (NFR-08). AAC ve diğer formatlar kabul edilmez (SC-07).
+- Hedef çalışma ortamı: MacBook Air M1, 8 GB RAM. Chrome ve Safari masaüstü. Mobil arayüz kapsam dışıdır (NFR-01).
+- Son kullanıcı metinleri, doğrulama mesajları ve hata uyarıları Türkçedir (NFR-01).
+
+## 2. Mimari
+- Backend: Python 3.11+, FastAPI, Pydantic v2, type hints, async/await. Katmanlar: `api/`, `services/`, `repositories/`, `workers/`, `schemas/`, `core/`.
+- Frontend: React fonksiyonel bileşenler ve Hooks, Tailwind CSS. Tarayıcı yetki, puan veya şirket izolasyonu uygulamaz.
+- İş kuralları yalnızca backend’de çalışır: puan, rol revizyonu, soru anlık kopyası, şirket izolasyonu, silme ve performans.
+- Korumalı her istek `Authorization: Bearer <Firebase ID Token>` ile FastAPI’ye gider. React Firestore’a, Cloud Storage’a ve ses dosyalarına doğrudan erişemez.
+- Yerel tarayıcı–backend trafiği loopback üzerinde HTTP olabilir. Firebase ve Gemini çağrıları HTTPS kullanır (SDD 3.5).
+- Gemini entegrasyonu `google-genai` paketidir (`from google import genai`). Eski `google-generativeai` kullanılmaz. Model yanıtı, puan hesaplamadan önce Pydantic şemasıyla doğrulanır (`validateAIResponse`). Sağlayıcı değişirse puan ve yetki kodu değişmez (NFR-14).
+
+## 3. Çok kiracılı izolasyon (NFR-11)
+- Her değerlendirici tam olarak bir şirkete aittir. Aynı şirketteki değerlendiricilerin yetkileri aynıdır. Açık kayıt, şirket değiştirme ve hesap yönetimi yoktur.
+- `companyId` istek gövdesinden, sorgu parametresinden veya istemcinin gönderdiği başka bir alandan alınmaz. Backend, doğrulanmış token `uid` değerini `companies/{companyId}/reviewers/{uid}` kaydıyla eşler. Belge kimliği Firebase Auth UID’dir.
+- Çağrı, soru, temsilci, transkript, değerlendirme, not, performans ve ses işlemlerinde kaynak o şirkete ait değilse işlem reddedilir. Arayüzde gizleme yetki yerine geçmez (SC-08).
+- Firestore Security Rules istemciye kapalı kalır: `allow read, write: if false;`. Admin SDK (`serviceAccountKey.json`) bu kuralları baypas eder.
+
+## 4. Ses deposu — SDD sapması
+SDD 3.3.4, 3.4.3 ve `storeAudio()` kaydı Firebase Cloud Storage’da tutar. Spark planında kalmak için (NFR-16) ses dosyaları yerel kalıcı diskte tutulur:
+
+`backend/storage/audio/{companyId}/{callId}.{ext}`
+
+- Dizin geçicidir diye kullanılmaz; uygulama yeniden başlasa da dosya durur (NFR-07).
+- `backend/storage/` Git’e girmez. Loga, istemciye veya repoya ses içeriği yazılmaz.
+- Firestore’da yalnızca `audioPath` referansı durur. İndirme ve silme `GET/DELETE` yetkili FastAPI uçlarından yapılır. Herkese açık bağlantı yoktur (NFR-13).
+- SDD’deki Cloud Storage güvenlik kuralları bu sapma yüzünden ses için uygulanmaz. Yetki yine backend’dedir.
+
+## 5. Firestore şeması
+Şirket verisi şirket altında toplanır. Yalnızca görev kuyruğu uygulama genelinde üst düzeydir, çünkü tek aktif iş kuralı tüm uygulamayı kapsar.
+
+- `companies/{companyId}`
+- `companies/{companyId}/reviewers/{uid}`
+- `companies/{companyId}/representatives/{representativeId}` — şirket içinde tekildir. Ad kimlik değildir. Başka şirketteki aynı kimlik kayıtları birbirine bağlamaz (FR-05).
+- `companies/{companyId}/questions/{questionId}` — `currentVersion`, güncel metin. Silinemez (FR-03).
+- `companies/{companyId}/questions/{questionId}/versions/{versionNo}` — düzenleme yeni sürüm açar; eskisi kalır.
+- `companies/{companyId}/calls/{callId}`
+- `companies/{companyId}/calls/{callId}/questionSnapshot/{questionId}` — kabul anındaki `questionId`, metin ve `version`. Değerlendirmeden bağımsızdır. Soru sonradan değişse, işlem başarısız olsa veya rol düzeltmesi eski değerlendirmeyi silse de durur. Çağrı silinince silinir (FR-04).
+- `companies/{companyId}/calls/{callId}/segments/{segmentId}` — `order`, `speakerLabel`, `startTime`, `endTime`, `text`. Rol metnin içinde değildir; çağrı kaydındaki `speakerRoles` alanındadır.
+- `companies/{companyId}/calls/{callId}/evaluations/{evaluationId}`
+- `companies/{companyId}/calls/{callId}/evaluations/{evaluationId}/items/{questionId}`
+- `companies/{companyId}/calls/{callId}/notes/{noteId}`
+- `processingTasks/{taskId}` — `companyId`, `callId`, `stage`, `state`, `roleRevision`, `ownerId`, zamanlar, `errorCategory`.
+
+Çağrıdaki `processingStatus` ile değerlendirmedeki `status` ayrıdır.
+
+- `processingStatus`: `Pending`, `Processing`, `Role Review`, `Failed`, `Deleting`, `Completed`
+- `processingStage`: konuşma işleme veya değerlendirme gibi adım. Ayrı bir çağrı durumu değildir.
+- Değerlendirme `status`: `Provisional` veya `Final`
+- Görev `state`: `Pending`, `Active`, `Completed`, `Failed`, `Invalidated`
+
+Arayüz rozeti, RAD Şekil 9’daki ayrımı bu alanlardan üretir: `Completed` ve güncel değerlendirme varsa kullanıcıya `Provisional` veya `Final` gösterilir. `Completed` diye ayrı bir kullanıcı etiketi yoktur. Türkçe etiketler: Beklemede, İşleniyor, Rol İncelemesi, Geçici, Kesin, Başarısız, Siliniyor.
+
+Değerlendirme kalemi alanları ayrı durur: `aiAnswer` (`Yes`, `No`, `Unresolved`), `explanation`, `evidence`, `uncertaintyFlag`, `reviewReason`, `reviewerDecision` (`Yes`, `No` veya boş), `decidedBy`, `decidedAt`. Özgün AI yanıtının üzerine yazılmaz.
+
+## 6. İş kuralları
+
+**BR-01 Geçerli yanıt.** Değerlendirici kararı varsa geçerli yanıt odur. Yoksa kesin AI `Yes` veya `No` geçerlidir. Değerlendirici kararı olmayan `Unresolved` yanıtlanmamış sayılır. Özgün AI yanıtı korunur.
+
+**BR-02 Geçici ve kesin.** Değerlendirme, korunmuş her soru geçerli `Yes`/`No` taşır ve her inceleme maddesi kapanmışsa `Final` olur. Aksi halde `Provisional` kalır. Kesin bir AI `Yes`/`No` yine `uncertaintyFlag` taşıyabilir; bayrak kapanmadan değerlendirme `Final` olmaz.
+
+**BR-03 Puan.** `score = (geçerli Yes sayısı / yanıtlanan soru sayısı) × 100`. Yanıtlanmamış sorular paydaya girmez. Yanıtlanan soru yoksa puan yoktur. Arayüzde `Henüz yok` yazılır; 0 yazılmaz.
+
+**BR-04 İki puan.** Özgün AI puanı özgün AI `Yes`/`No` yanıtlarından, güncel puan geçerli yanıtlardan hesaplanır. İkisi ayrı saklanır. Özgün puan, yanıt düzeltmesinden sonra da karşılaştırma için durur. Özgün tarafta da yanıt yoksa özgün puan yoktur.
+
+**BR-05 Rol düzeltmesi.** Yanıt düzeltmesinden farklı bir işlemdir. Onaylı rol değişikliği `roleRevision` değerini artırır, önceki değerlendirmeyi ve tüm değerlendirici yanıt kararlarını siler, eski puanı performanstan çıkarır ve aynı transkript ile `questionSnapshot` üzerinden yeniden değerlendirmeyi kuyruğa alır. Ses, transkript metni ve genel notlar kalır. İlk rol atamasında silinecek eski değerlendirme yoksa yokmuş gibi davranılır; varsayılan rol veya uydurma puan üretilmez (SC-11).
+
+**BR-06 Performans ortalaması.** Uygun çağrı, seçilen temsilci ve şirkete aittir, silinmemiştir, `Deleting` değildir ve güncel değerlendirmesi `Final`dir. Ortalama, bu çağrıların güncel final puanlarının toplamının çağrı sayısına bölümüdür. Her çağrı eşit ağırlıktadır. Farklı çağrıların yanıtları bu ortalama için bir havuzda birleştirilmez.
+
+**BR-07 Ölçüt başarısı.** Her `questionId` ve korunmuş `version` için ayrı hesaplanır: `Yes / (Yes + No) × 100`. Farklı sürümler birleştirilmez. Uygun yanıt yoksa sonuç yoktur; 0 yazılmaz.
+
+**BR-08 Zaman ve yuvarlama.** Zaman görünümü her uygun çağrının güncel final puanını kendi çağrı tarihinde gösterir. Aynı tarihteki çağrılar ayrı kayıttır. Ara hesap yuvarlanmaz. Ekrandaki puan, ortalama ve yüzde bir ondalık basamaktır. Silme onaylandığı anda çağrı bütün hesaplardan çıkar; silme yarım kalsa da dışarıda kalır.
+
+Ek kurallar:
+- Evet, başarılı davranışı temsil eder. Sorular eşit ağırlıklıdır. Olumlu ifade arayüzde anlatılır; otomatik denetlenmez (FR-03, NFR-03).
+- Yükleme kabulü için şirkette en az bir güncel soru olmalıdır (UC-04 PRE-2). Kabul anında anlık kopya yazılır, sonra işlem kuyruğa girer. İstek, değerlendirme bitene kadar açık tutulmaz.
+- Temsilci kimliği şirket içinde varsa mevcut kayıt kullanılır. Yüklemede mevcut temsilci seçilir veya yeni kimlik ve ad girilir (FR-05).
+- Segmentlerde tam iki konuşmacı etiketi yoksa çağrı değerlendirilmez; açıklamayla `Failed` olur (FR-06).
+- Geçerli rol ataması bir `Customer` ve bir `Representative` içerir ve aynı konuşmacının bütün segmentlerine uygulanır (Şekil 19).
+- Genel not puanı değiştirmez. Rol değişiminde ve yeniden denemede kalır (UC-08).
+- Rol değiştirme ve çağrı silme, silinecek içeriği söyleyen bir onay ister. Vazgeçmek kayıtlı veriyi değiştirmez (NFR-03).
+
+## 7. Arka plan işleme
+- Uygulama genelinde aynı anda tek çağrı işlenir (NFR-08). Kilit, `processingTasks` üzerinde Firestore transaction ile alınır. Diğer kabul edilmiş çağrılar `Pending` kalır. Etkileşimli istekler bu sırada bloklanmaz (NFR-09).
+- Konuşmacı rolleri kurulamazsa çağrı `Role Review` olur, değerlendirme ve puan üretilmez, işlem yuvası bırakılır. Transkript ve soru anlık kopyası durur (UC-04 4.2).
+- Sonuç yazılmadan önce çağrı hâlâ vardır, `Deleting` değildir, görevin `roleRevision` değeri çağrınınkiyle aynıdır ve görev `Invalidated` değildir. Değilse sonuç atılır (NFR-06).
+- `Failed` durumunda kayıtlı ara çıktı durur. Yeniden deneme aynı çağrıyı kopyalamadan ilk eksik adımdan devam eder. Transkript duruyorsa yeniden yazılmaz (NFR-05, SC-10). Geçersiz dosya yeniden denenmez; düzeltilir.
+- Bozuk, eksik veya başarısız model çıktısı kontrollü hatadır. Eksik soru yanıtı sessizce atlanıp `Final` üretilmez (NFR-04).
+- Silme onayının ardından çağrı `Deleting` olur, normal erişim kapanır, açık görevler geçersiz olur ve performans dışı kalır. Ses, anlık kopya, transkript, değerlendirme, kararlar ve notlar silinir. Silme yarım kalırsa durum `Deleting` kalır ve başarı bildirilmez. Geç gelen sonuç silinen içeriği geri getiremez (SC-09).
+
+## 8. M1 8 GB
+- Konuşma işleme aynı MacBook Air üzerinde, arka plan işçisinde çalışır. Varsayılan ASR `faster-whisper` `small`, `int8`’dir. Bu, SDD’deki Whisper ailesinin 8 GB bellek bütçesine göre seçilmiş çalışma biçimidir. `medium` ve `large` yüklenmez.
+- Diyarizasyon `pyannote.audio` ile yapılır. Whisper ve pyannote aynı anda kalıcı olarak bellekte tutulmaz; adım bitince model bırakılır.
+- Ölçüm bu seçimin 8 GB içinde kaldığını göstermezse model küçültülür. Süre hedefi değiştirilmeden önce ölçüm yazılır (NFR-10): on dakikalık kayıtta, konuşma işleminin başlangıcından kayıtlı değerlendirmeye kadar aktif süre, denemelerin en az %90’ında 15 dakikayı geçmemelidir. Kuyruk beklemesi, aktif işlem ve uçtan uca süre ayrı kaydedilir.
+- Çağrı listesi, çağrı detayı (ses yüklemesi hariç), sorular ve performans sayfaları, 100 kayda kadar bir şirkette 3 saniye hedefiyle açılır (NFR-09).
+
+## 9. Gizlilik ve günlük (NFR-12, NFR-13, NFR-15)
+- Parola doğrulaması Firebase Authentication’dadır. Backend düz metin parola saklamaz (NFR-12).
+- Hizmet hesabı ve `GEMINI_API_KEY` istemci kodunda, Git’te, belgelerde ve günlükte yer almaz.
+- Günlük yalnızca `callId`, `taskId`, `stage` ve `errorCategory` taşır. Parola, API anahtarı, tam ses ve tam transkript yazılmaz.
+- Kullanıcıya dönük hata, işlemin neden olmadığını Türkçe söyler. Yığın izi ve kimlik bilgisi gösterilmez.
+
+## 10. Kod düzeni
+- Yeni korumalı uç, şirket çözümünü atlayan bir kestirme içermez.
+- Puan formülü servis katmanında tek yerde durur. Arayüz puanı yeniden hesaplamaz; backend’in döndürdüğü güncel puanı ve `Henüz yok` durumunu gösterir.
+- Test verisi, kullanım şartı izin veren kayıtlardan gelir (NFR-19). Okul prototipi üretim sertifikası veya KVKK uyumluluğu iddia etmez (NFR-20).
