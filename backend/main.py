@@ -1,0 +1,27 @@
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+
+from api.auth import router as auth_router
+from api.health import router as health_router
+from core.config import ensure_audio_dir
+from core.firebase import init_firebase_for_startup
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    ensure_audio_dir()
+    init_firebase_for_startup()
+    yield
+
+
+app = FastAPI(title="CallLens", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["GET", "POST", "PUT", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+app.include_router(health_router)
+app.include_router(auth_router)

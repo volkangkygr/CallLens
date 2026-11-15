@@ -4,10 +4,10 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 
 ## Faz 0: Temel kurulum
 - [x] Kökte `.cursorrules`, `PLAN.md`, `PROGRESS.md`.
-- [ ] Backend iskeleti: `api/`, `services/`, `repositories/`, `workers/`, `schemas/`, `core/`, sanal ortam, `requirements.txt`, `.env.example`, `GET /health`.
-- [ ] Firebase Admin bağlantısı. `seed.py` Şirket A ve Şirket B ile test değerlendirici eşleşmelerini yazar. Belge kimliği, hesabın Firebase UID değeridir.
-- [ ] `backend/storage/audio/` oluşturulur ve Git dışında kalır.
-- [ ] Frontend: Vite, React, Tailwind. E-posta ve parola ile giriş/çıkış. Korumalı `GET /api/auth/me`, token’dan çözülen şirketi döner.
+- [x] Backend iskeleti: `api/`, `services/`, `repositories/`, `workers/`, `schemas/`, `core/`, sanal ortam, `requirements.txt`, `.env.example`, `GET /health`.
+- [x] Firebase Admin bağlantısı. `seed.py` Şirket A ve Şirket B ile test değerlendirici eşleşmelerini yazar. Belge kimliği, hesabın Firebase UID değeridir.
+- [x] `backend/storage/audio/` oluşturulur ve Git dışında kalır.
+- [x] Frontend: Vite, React, Tailwind. E-posta ve parola ile giriş/çıkış. Korumalı `GET /api/auth/me`, token’dan çözülen şirketi döner.
 
 ## Faz 1: Kimlik, şirket izolasyonu ve sorular (UC-01, UC-02, UC-03)
 - [ ] `get_current_reviewer`: token doğrulama ve `reviewers/{uid}` üzerinden `companyId`. Gövdedeki veya sorgudaki şirket kimliği yok sayılır.

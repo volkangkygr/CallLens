@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 15 Kasım 2026
-**Aktif faz:** Faz 0 — Temel kurulum
+**Aktif faz:** Faz 1 — Kimlik, şirket izolasyonu ve sorular
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -10,13 +10,11 @@
 - [x] `backend/serviceAccountKey.json` yerelde duruyor ve Git’e girmiyor. Gemini anahtarı ile frontend Firebase yapılandırması yerelde hazır.
 - [x] Ses dosyaları Spark planı nedeniyle Cloud Storage yerine yerel diskte tutulacak. Bu, SDD 3.3.4, 3.4.3 ve `storeAudio()` maddelerinin belgelenmiş sapmasıdır. Ayrıntı `.cursorrules` bölüm 4’tedir.
 - [x] Kökte `.cursorrules`, `PLAN.md` ve `PROGRESS.md`.
-
-## Devam edenler
-- [ ] Backend FastAPI iskeleti, sanal ortam ve Firebase Admin bağlantısı.
-- [ ] `seed.py` ile Şirket A ve Şirket B değerlendirici eşleşmeleri.
-- [ ] Frontend Vite, React, Tailwind iskeleti ve giriş ekranı.
+- [x] Backend FastAPI iskeleti, Python 3.12 sanal ortamı ve Firebase Admin bağlantısı. `GET /health` `{"status": "ok"}` döner.
+- [x] `seed.py` Şirket A (`sirket-a`) ve Şirket B (`sirket-b`) kayıtlarını, hesap UID’leri `reviewers/{uid}` olacak şekilde Firestore’a yazdı.
+- [x] Frontend Vite, React, Tailwind iskeleti ve Türkçe giriş ekranı. Boş form ve hatalı parola mesajları doğrulandı.
+- [x] `GET /api/auth/me` token’ı doğrular ve şirket kaydını `companies/{companyId}/reviewers/{uid}` üzerinden çözer. Token yoksa veya bozuksa 401 döner.
 
 ## Sıradaki adım
-1. `backend/` katmanlarını, `requirements.txt`, `.env.example` ve `GET /health` ucunu ekle.
-2. `seed.py` ile Firestore’da Şirket A ve Şirket B kayıtlarını, hesap UID’leri `reviewers/{uid}` olacak şekilde yaz.
-3. Frontend girişini `GET /api/auth/me` ile doğrula.
+1. Faz 1: soru ekleme, düzenleme ve versiyonlama.
+2. Ortak yerleşim: Çağrılar, Sorular, Performans, Çıkış Yap.
