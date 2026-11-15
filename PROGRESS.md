@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 15 Kasım 2026
-**Aktif faz:** Faz 1 — Kimlik, şirket izolasyonu ve sorular
+**Aktif faz:** Faz 2 — Yükleme ve yerel ses
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -14,7 +14,8 @@
 - [x] `seed.py` Şirket A (`sirket-a`) ve Şirket B (`sirket-b`) kayıtlarını, hesap UID’leri `reviewers/{uid}` olacak şekilde Firestore’a yazdı.
 - [x] Frontend Vite, React, Tailwind iskeleti ve Türkçe giriş ekranı. Boş form ve hatalı parola mesajları doğrulandı.
 - [x] `GET /api/auth/me` token’ı doğrular ve şirket kaydını `companies/{companyId}/reviewers/{uid}` üzerinden çözer. Token yoksa veya bozuksa 401 döner.
+- [x] Soru uçları `get_current_reviewer` kullanır. `companyId` istekten okunmaz. `GET/POST/PUT /api/questions` şirket sorularını listeler, `S-001` sırasıyla ekler ve yeni sürümü `versions/{versionNo}` altına yazar. Boş metin Türkçe 422 döner. Silme ucu yoktur.
+- [x] Giriş yapılmış ekranlarda Türkçe menü: Çağrılar, Sorular, Performans, Çıkış Yap ve aktif şirket adı. Sorular ekranı rehber metni, Kaydet, İptal ve `S-001 / v1` biçimini gösterir.
 
 ## Sıradaki adım
-1. Faz 1: soru ekleme, düzenleme ve versiyonlama.
-2. Ortak yerleşim: Çağrılar, Sorular, Performans, Çıkış Yap.
+1. Faz 2: tek dosyalık MP3/WAV yükleme, süre ve boyut doğrulaması, yerel ses kaydı ve soru anlık kopyası.

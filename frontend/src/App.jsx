@@ -1,12 +1,22 @@
 import { useEffect, useState } from "react";
 import {
+  BrowserRouter,
+  Navigate,
+  Route,
+  Routes,
+  useNavigate,
+} from "react-router-dom";
+import {
   onAuthStateChanged,
   signInWithEmailAndPassword,
   signOut,
 } from "firebase/auth";
 import { auth } from "./firebase";
-
-const apiBase = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
+import { apiRequest } from "./api";
+import AppShell from "./components/AppShell";
+import CallsPage from "./pages/CallsPage";
+import PerformancePage from "./pages/PerformancePage";
+import QuestionsPage from "./pages/QuestionsPage";
 
 function signInMessage(code) {
   if (code === "auth/invalid-email") {
@@ -43,20 +53,12 @@ export default function App() {
       }
       try {
         const token = await nextUser.getIdToken();
-        const response = await fetch(`${apiBase}/api/auth/me`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const body = await response.json().catch(() => ({}));
-        if (!response.ok) {
-          setProfile(null);
-          setError(body.detail ?? "Oturum doğrulanamadı. Lütfen tekrar giriş yapın.");
-          return;
-        }
+        const body = await apiRequest("/api/auth/me", { token });
         setError("");
         setProfile(body);
-      } catch {
+      } catch (requestError) {
         setProfile(null);
-        setError("Bağlantı kurulamadı.");
+        setError(requestError.message || "Oturum doğrulanamadı. Lütfen tekrar giriş yapın.");
       }
     });
   }, []);
@@ -66,13 +68,15 @@ export default function App() {
     setError("");
     if (!email.trim() || !password) {
       setError("E-posta ve parola gerekli.");
-      return;
+      return false;
     }
     setSubmitting(true);
     try {
       await signInWithEmailAndPassword(auth, email.trim(), password);
+      return true;
     } catch (signInError) {
       setError(signInMessage(signInError.code));
+      return false;
     } finally {
       setSubmitting(false);
     }
@@ -91,29 +95,69 @@ export default function App() {
     );
   }
 
-  if (user && profile) {
-    return (
-      <main className="grid min-h-screen place-items-center bg-slate-100 px-4">
-        <section className="w-full max-w-md rounded-lg bg-white p-8 shadow-sm">
-          <h1 className="text-2xl font-semibold text-slate-900">CallLens</h1>
-          <p className="mt-4 text-slate-700">{profile.email}</p>
-          <p className="mt-1 text-slate-900">{profile.companyName}</p>
-          <button
-            type="button"
-            onClick={handleSignOut}
-            className="mt-6 rounded-md bg-slate-900 px-4 py-2 text-white"
+  return (
+    <BrowserRouter>
+      {user && profile ? (
+        <Routes>
+          <Route
+            element={
+              <AppShell
+                companyName={profile.companyName}
+                onSignOut={handleSignOut}
+                user={user}
+              />
+            }
           >
-            Çıkış Yap
-          </button>
-        </section>
-      </main>
-    );
+            <Route path="/calls" element={<CallsPage />} />
+            <Route path="/questions" element={<QuestionsPage />} />
+            <Route path="/performance" element={<PerformancePage />} />
+            <Route path="*" element={<Navigate to="/calls" replace />} />
+          </Route>
+        </Routes>
+      ) : (
+        <Routes>
+          <Route
+            path="*"
+            element={
+              <LoginForm
+                email={email}
+                password={password}
+                error={error}
+                submitting={submitting}
+                onEmailChange={setEmail}
+                onPasswordChange={setPassword}
+                onSubmit={handleSignIn}
+              />
+            }
+          />
+        </Routes>
+      )}
+    </BrowserRouter>
+  );
+}
+
+function LoginForm({
+  email,
+  password,
+  error,
+  submitting,
+  onEmailChange,
+  onPasswordChange,
+  onSubmit,
+}) {
+  const navigate = useNavigate();
+
+  async function handleSubmit(event) {
+    const signedIn = await onSubmit(event);
+    if (signedIn) {
+      navigate("/calls", { replace: true });
+    }
   }
 
   return (
     <main className="grid min-h-screen place-items-center bg-slate-100 px-4">
       <form
-        onSubmit={handleSignIn}
+        onSubmit={handleSubmit}
         className="w-full max-w-md rounded-lg bg-white p-8 shadow-sm"
       >
         <h1 className="text-2xl font-semibold text-slate-900">CallLens</h1>
@@ -128,7 +172,7 @@ export default function App() {
           type="email"
           autoComplete="username"
           value={email}
-          onChange={(event) => setEmail(event.target.value)}
+          onChange={(event) => onEmailChange(event.target.value)}
           className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
         />
         <label className="mt-4 block text-sm font-medium text-slate-800" htmlFor="password">
@@ -139,7 +183,7 @@ export default function App() {
           type="password"
           autoComplete="current-password"
           value={password}
-          onChange={(event) => setPassword(event.target.value)}
+          onChange={(event) => onPasswordChange(event.target.value)}
           className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
         />
         {error ? (

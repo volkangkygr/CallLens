@@ -10,9 +10,9 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Frontend: Vite, React, Tailwind. E-posta ve parola ile giriş/çıkış. Korumalı `GET /api/auth/me`, token’dan çözülen şirketi döner.
 
 ## Faz 1: Kimlik, şirket izolasyonu ve sorular (UC-01, UC-02, UC-03)
-- [ ] `get_current_reviewer`: token doğrulama ve `reviewers/{uid}` üzerinden `companyId`. Gövdedeki veya sorgudaki şirket kimliği yok sayılır.
-- [ ] Soru API: listele, ekle, düzenle. Düzenleme `versions/{versionNo}` açar. Silme ucu yoktur. Boş metin kaydedilmez. Rehber metin, Evet’in başarılı davranış olduğunu ve soruların eşit ağırlıklı olduğunu söyler.
-- [ ] Ortak yerleşim. Türkçe gezinme: Çağrılar, Sorular, Performans, Çıkış Yap. Sorular sayfası SC-01’i karşılar.
+- [x] `get_current_reviewer`: token doğrulama ve `reviewers/{uid}` üzerinden `companyId`. Gövdedeki veya sorgudaki şirket kimliği yok sayılır.
+- [x] Soru API: listele, ekle, düzenle. Düzenleme `versions/{versionNo}` açar. Silme ucu yoktur. Boş metin kaydedilmez. Rehber metin, Evet’in başarılı davranış olduğunu ve soruların eşit ağırlıklı olduğunu söyler.
+- [x] Ortak yerleşim. Türkçe gezinme: Çağrılar, Sorular, Performans, Çıkış Yap. Sorular sayfası SC-01’i karşılar.
 
 ## Faz 2: Yükleme ve yerel ses (UC-04 adım 1–4, SC-07)
 - [ ] Doğrulama: tek dosya, MP3 veya WAV, süre en fazla 10 dakika, boyut en fazla 50 MB, okunabilir dosya. Red Türkçedir. Reddedilen yüklemede çağrı, anlık kopya ve görev oluşmaz.
