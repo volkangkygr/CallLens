@@ -17,6 +17,14 @@ export async function apiRequest(path, { token, method = "GET", body } = {}) {
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  if (response.status === 204) {
+    if (!response.ok) {
+      const error = new Error("İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+      error.status = response.status;
+      throw error;
+    }
+    return null;
+  }
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(errorFromPayload(payload));
@@ -24,6 +32,19 @@ export async function apiRequest(path, { token, method = "GET", body } = {}) {
     throw error;
   }
   return payload;
+}
+
+export async function apiBlob(path, { token }) {
+  const response = await fetch(`${apiBase}${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({}));
+    const error = new Error(errorFromPayload(payload));
+    error.status = response.status;
+    throw error;
+  }
+  return response.blob();
 }
 
 export async function apiUpload(path, { token, formData }) {

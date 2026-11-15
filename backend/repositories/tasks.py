@@ -572,6 +572,44 @@ def _mark_invalidated(transaction: firestore.Transaction, task_ref) -> None:
     )
 
 
+def list_open_task_ids(
+    transaction: firestore.Transaction,
+    company_id: str,
+    call_id: str,
+) -> list[str]:
+    database = get_firestore()
+    tasks = database.collection("processingTasks")
+    ids: list[str] = []
+    for item in _tasks_for_call(transaction, tasks, company_id, call_id):
+        task_id = item.get("taskId")
+        if item.get("state") in {"Pending", "Active"} and isinstance(task_id, str) and task_id:
+            ids.append(task_id)
+    return ids
+
+
+def invalidate_open_tasks(
+    transaction: firestore.Transaction,
+    company_id: str,
+    call_id: str,
+) -> None:
+    database = get_firestore()
+    tasks = database.collection("processingTasks")
+    stamp = firestore.SERVER_TIMESTAMP
+    for item in _tasks_for_call(transaction, tasks, company_id, call_id):
+        task_id = item.get("taskId")
+        if item.get("state") not in {"Pending", "Active"} or not isinstance(task_id, str):
+            continue
+        transaction.update(
+            tasks.document(task_id),
+            {
+                "state": "Invalidated",
+                "ownerId": None,
+                "errorCategory": "stale_task",
+                "lastUpdated": stamp,
+            },
+        )
+
+
 def _call_ref(database: firestore.Client, company_id: str, call_id: str):
     return (
         database.collection("companies")

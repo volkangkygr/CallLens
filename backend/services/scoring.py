@@ -47,6 +47,7 @@ def evaluation_status(items: list[ScoredItem]) -> str:
         return "Provisional"
     for item in items:
         answer = effective_answer(item.ai_answer, item.reviewer_decision)
-        if answer not in ANSWERED or item.uncertainty_flag:
+        review_open = item.uncertainty_flag and item.reviewer_decision not in ANSWERED
+        if answer not in ANSWERED or review_open:
             return "Provisional"
     return "Final"

@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 15 Kasım 2026
-**Aktif faz:** Faz 5 — İnceleme, düzeltme, not ve silme
+**Aktif faz:** Faz 6 — Performans ve doğrulama
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -28,6 +28,11 @@
 - [x] `evaluation` aşamasındaki görev, konuşma ile aynı tek yuvada alınır. Segmentler doluysa Whisper yeniden çalışmaz. Kayıtlı `questionSnapshot` üzerinden `google-genai` yapılandırılmış çıktı istenir. Puan BR-03 ile Python’da hesaplanır.
 - [x] Geçerli yanıt `evaluations/EV-{roleRevision}` ve `items/{questionId}` altına yazılır; çağrı ancak o zaman `Completed` olur ve liste `Provisional` / `Final` ile güncel puanı gösterir. Rol kurulamazsa `Role Review`, puan yoktur. Eksik soru, uydurma kanıt, boş anlık kopya veya model hatası `Failed` olur; segmentler durur.
 - [x] Şirket A `C-001` üzerinde değerlendirme adımı çalıştı. Eski anahtar `402` verdiği için çağrı önce `evaluation_failed` kaldı; segmentler durdu. Yeni anahtarla `gemini-3.5-flash` değerlendirmeyi yazdı: `SPEAKER_00` müşteri, `SPEAKER_02` temsilci, `evaluations/EV-001` içinde `S-001` ve `S-002` için `Yes`, durum `Final`, güncel puan 100. 25 segment duruyor. Yeni hesaplar `gemini-2.5-flash` kullanamıyor.
+- [x] `GET /api/calls/{callId}` meta veri, roller, segmentler, soru anlık kopyası, güncel değerlendirme kalemleri ve notları döner. `Deleting` ve başka şirket `404` alır. Ses ucu da `Deleting` çağrıyı vermez.
+- [x] `PUT /api/calls/{callId}/items/{questionId}` yalnızca `reviewerDecision`, `decidedBy` ve `decidedAt` yazar. Güncel puan ve `Provisional` / `Final` durumu `scoring.py` ile hesaplanır. Değerlendirici `Yes`/`No` kararı inceleme bayrağını kapatır; özgün AI alanları ve `originalScore` durur.
+- [x] `POST /api/calls/{callId}/roles` bir `Customer` ve bir `Representative` ister. `roleRevision` artar, eski değerlendirme silinir, görev `evaluation` aşamasıyla kuyruğa girer. Segmentler, anlık kopya, notlar ve ses kalır.
+- [x] `POST /api/calls/{callId}/notes` yazarı ve zamanı olan genel not ekler. Puan yazılmaz.
+- [x] `DELETE /api/calls/{callId}` çağrıyı `Deleting` yapar, açık görevleri `Invalidated` işaretler, sonra sesi ve alt koleksiyonları siler. Yarım silme `503` döner; çağrı erişilemez kalır ve listeden sürdürülebilir.
 
 ## Sıradaki adım
-1. Faz 5: çağrı detayı, yanıt düzeltme, rol düzeltme, genel not ve silme.
+1. Faz 6: performans hesabı ve SC-01–SC-11 doğrulaması.

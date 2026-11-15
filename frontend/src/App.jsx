@@ -14,6 +14,7 @@ import {
 import { auth } from "./firebase";
 import { apiRequest } from "./api";
 import AppShell from "./components/AppShell";
+import CallDetailPage from "./pages/CallDetailPage";
 import CallsPage from "./pages/CallsPage";
 import PerformancePage from "./pages/PerformancePage";
 import QuestionsPage from "./pages/QuestionsPage";
@@ -111,6 +112,7 @@ export default function App() {
           >
             <Route path="/calls" element={<CallsPage />} />
             <Route path="/calls/upload" element={<UploadCallPage />} />
+            <Route path="/calls/:callId" element={<CallDetailPage />} />
             <Route path="/questions" element={<QuestionsPage />} />
             <Route path="/performance" element={<PerformancePage />} />
             <Route path="*" element={<Navigate to="/calls" replace />} />

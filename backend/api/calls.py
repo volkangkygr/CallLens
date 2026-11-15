@@ -1,12 +1,13 @@
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile
 from fastapi.responses import FileResponse
 
 from api.deps import get_current_reviewer
 from schemas.auth import MeResponse
 from schemas.calls import CallResponse
+from schemas.review import CallDetailResponse, DecisionWrite, NoteWrite, RolesWrite
 from services.audio_files import MSG_FILE, UploadRejected, copy_limited, inspect_audio
 from services.calls import (
     MSG_AUDIO_MISSING,
@@ -21,6 +22,16 @@ from services.calls import (
     prepare_upload,
     retry_failed_call,
     store_upload,
+)
+from services.review import (
+    MSG_DELETE_INCOMPLETE,
+    DeleteIncomplete,
+    ReviewRejected,
+    delete_call,
+    get_call_detail,
+    save_decision,
+    save_note,
+    save_roles,
 )
 
 logger = logging.getLogger(__name__)
@@ -105,3 +116,92 @@ async def get_call_audio(
         logger.error("errorCategory=audio_read_failed")
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
     return FileResponse(path, media_type=media_type, filename=path.name)
+
+
+@router.get("/{call_id}", response_model=CallDetailResponse)
+async def get_call(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallDetailResponse:
+    try:
+        return get_call_detail(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=call_detail_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.put("/{call_id}/items/{question_id}", response_model=CallDetailResponse)
+async def put_item_decision(
+    call_id: str,
+    question_id: str,
+    body: DecisionWrite,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallDetailResponse:
+    try:
+        return save_decision(
+            reviewer.companyId,
+            call_id,
+            question_id,
+            body,
+            reviewer.uid,
+        )
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except ReviewRejected as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=decision_save_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.post("/{call_id}/roles", response_model=CallDetailResponse)
+async def post_roles(
+    call_id: str,
+    body: RolesWrite,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallDetailResponse:
+    try:
+        return save_roles(reviewer.companyId, call_id, body)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except ReviewRejected as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=role_update_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.post("/{call_id}/notes", response_model=CallDetailResponse)
+async def post_note(
+    call_id: str,
+    body: NoteWrite,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallDetailResponse:
+    try:
+        return save_note(reviewer.companyId, call_id, body, reviewer.uid)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except ReviewRejected as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=note_save_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.delete("/{call_id}", status_code=204)
+async def remove_call(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> Response:
+    try:
+        delete_call(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except DeleteIncomplete:
+        raise HTTPException(status_code=503, detail=MSG_DELETE_INCOMPLETE) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=call_delete_incomplete", call_id)
+        raise HTTPException(status_code=503, detail=MSG_DELETE_INCOMPLETE) from None
+    return Response(status_code=204)

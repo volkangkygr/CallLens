@@ -1,0 +1,82 @@
+from typing import Literal
+
+from pydantic import BaseModel
+
+
+class EvidenceResponse(BaseModel):
+    segmentId: str
+    quote: str
+
+
+class SegmentResponse(BaseModel):
+    segmentId: str
+    order: int
+    speakerLabel: str
+    startTime: float
+    endTime: float
+    text: str
+
+
+class QuestionSnapshotResponse(BaseModel):
+    questionId: str
+    text: str
+    version: int
+
+
+class EvaluationItemResponse(BaseModel):
+    questionId: str
+    questionVersion: int
+    questionText: str
+    aiAnswer: Literal["Yes", "No", "Unresolved"]
+    explanation: str
+    evidence: list[EvidenceResponse]
+    uncertaintyFlag: bool
+    reviewReason: str | None = None
+    reviewerDecision: Literal["Yes", "No"] | None = None
+    decidedBy: str | None = None
+    decidedAt: str | None = None
+
+
+class NoteResponse(BaseModel):
+    noteId: str
+    content: str
+    authorId: str
+    authorEmail: str
+    createdAt: str | None = None
+
+
+class CallDetailResponse(BaseModel):
+    callId: str
+    representativeId: str
+    representativeName: str
+    callDate: str
+    processingStatus: str
+    processingStage: str | None = None
+    errorMessage: str | None = None
+    roleRevision: int
+    speakerRoles: dict[str, str]
+    evaluationStatus: str | None = None
+    currentScore: float | None = None
+    originalScore: float | None = None
+    segments: list[SegmentResponse]
+    questions: list[QuestionSnapshotResponse]
+    items: list[EvaluationItemResponse]
+    notes: list[NoteResponse]
+    hasEvaluation: bool
+
+
+class DecisionWrite(BaseModel):
+    reviewerDecision: Literal["Yes", "No"]
+
+
+class SpeakerRoleWrite(BaseModel):
+    speakerLabel: str
+    role: Literal["Customer", "Representative"]
+
+
+class RolesWrite(BaseModel):
+    assignments: list[SpeakerRoleWrite]
+
+
+class NoteWrite(BaseModel):
+    content: str

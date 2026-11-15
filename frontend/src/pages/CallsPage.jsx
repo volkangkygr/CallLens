@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Link, useOutletContext } from "react-router-dom";
+import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
 
 const STATUS_BADGES = {
@@ -47,21 +47,30 @@ function needsStatusPoll(call) {
 
 export default function CallsPage() {
   const { user } = useOutletContext();
+  const location = useLocation();
   const [calls, setCalls] = useState([]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [retryingId, setRetryingId] = useState("");
+  const [deletingId, setDeletingId] = useState("");
 
-  const loadCalls = useCallback(async () => {
+  const loadCalls = useCallback(async ({ keepError = false } = {}) => {
     const token = await user.getIdToken();
     const items = await apiRequest("/api/calls", { token });
-    setPageError("");
+    if (!keepError) {
+      setPageError("");
+    }
     setCalls(items);
   }, [user]);
 
   useEffect(() => {
     let active = true;
-    loadCalls()
+    const notice = location.state?.pageError;
+    const keepError = typeof notice === "string" && notice.length > 0;
+    if (keepError) {
+      setPageError(notice);
+    }
+    loadCalls({ keepError })
       .catch((error) => {
         if (active) {
           setPageError(error.message || "Çağrılar yüklenemedi.");
@@ -88,6 +97,20 @@ export default function CallsPage() {
     }, 4000);
     return () => clearInterval(timer);
   }, [calls, loadCalls]);
+
+  async function resumeDelete(callId) {
+    setDeletingId(callId);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      await apiRequest(`/api/calls/${callId}`, { token, method: "DELETE" });
+      await loadCalls();
+    } catch (error) {
+      setPageError(error.message || "Silme tamamlanamadı. Çağrı erişilemez durumda kaldı. Silmeyi sürdürebilirsiniz.");
+    } finally {
+      setDeletingId("");
+    }
+  }
 
   async function retryCall(callId) {
     setRetryingId(callId);
@@ -144,7 +167,15 @@ export default function CallsPage() {
                 const badge = callBadge(call);
                 return (
                   <tr key={call.callId} className="border-b border-slate-100 last:border-0">
-                    <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">{call.callId}</td>
+                    <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
+                      {call.processingStatus === "Deleting" ? (
+                        call.callId
+                      ) : (
+                        <Link className="underline" to={`/calls/${call.callId}`}>
+                          {call.callId}
+                        </Link>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-slate-800">
                       {call.representativeName}
                       <span className="mt-0.5 block text-xs text-slate-500">
@@ -169,6 +200,16 @@ export default function CallsPage() {
                       ) : null}
                       {call.processingStatus === "Role Review" && call.errorMessage ? (
                         <p className="mt-1 max-w-xs text-xs text-amber-950">{call.errorMessage}</p>
+                      ) : null}
+                      {call.processingStatus === "Deleting" ? (
+                        <button
+                          type="button"
+                          className="mt-2 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-800 disabled:opacity-60"
+                          onClick={() => resumeDelete(call.callId)}
+                          disabled={deletingId === call.callId}
+                        >
+                          {deletingId === call.callId ? "Siliniyor" : "Silmeyi sürdür"}
+                        </button>
                       ) : null}
                       {call.processingStatus === "Failed" ? (
                         <button

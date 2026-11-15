@@ -36,11 +36,11 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Yazmadan önce çağrı vardır, `Deleting` değildir, `roleRevision` eşleşir ve görev `Invalidated` değildir.
 
 ## Faz 5: İnceleme, düzeltme, not ve silme (UC-05–UC-10)
-- [ ] Çağrı detayı: yetkili ses oynatıcı, konuşmacı etiketli transkript, özgün AI yanıtı, değerlendirici kararı, kanıt, inceleme gerekçesi, Geçici veya Kesin puan. Puan yoksa `Henüz yok`.
-- [ ] Yanıt onay ve düzeltme özgün AI alanını değiştirmez. Kayıt, güncel puanı ve değerlendirme durumunu BR-02 ve BR-03 ile yeniden hesaplar (SC-03, SC-05). Kaydedilmemiş seçim puanı değiştirmez.
-- [ ] Rol düzeltmesi onay metninde silinecek değerlendirme ve kararları söyler. Onay, bir `Customer` ve bir `Representative` ister. `roleRevision` artar, eski değerlendirme silinir, yeniden kuyruk aynı transkript ve anlık kopyayı kullanır (SC-04). Ses, transkript ve genel notlar kalır.
-- [ ] Genel notun yazarı ve zamanı vardır. Puanı etkilemez (UC-08).
-- [ ] Silme iki adımlıdır. Onay, silinecek içeriği ve performans etkisini söyler. Çağrı `Deleting` olur. Yarım silme başarı sayılmaz ve çağrı erişilemez kalır. Geç sonuç içeriği geri yazamaz (SC-09).
+- [x] Çağrı detayı: yetkili ses oynatıcı, konuşmacı etiketli transkript, özgün AI yanıtı, değerlendirici kararı, kanıt, inceleme gerekçesi, Geçici veya Kesin puan. Puan yoksa `Henüz yok`.
+- [x] Yanıt onay ve düzeltme özgün AI alanını değiştirmez. Kayıt, güncel puanı ve değerlendirme durumunu BR-02 ve BR-03 ile yeniden hesaplar (SC-03, SC-05). Kaydedilmemiş seçim puanı değiştirmez.
+- [x] Rol düzeltmesi onay metninde silinecek değerlendirme ve kararları söyler. Onay, bir `Customer` ve bir `Representative` ister. `roleRevision` artar, eski değerlendirme silinir, yeniden kuyruk aynı transkript ve anlık kopyayı kullanır (SC-04). Ses, transkript ve genel notlar kalır.
+- [x] Genel notun yazarı ve zamanı vardır. Puanı etkilemez (UC-08).
+- [x] Silme iki adımlıdır. Onay, silinecek içeriği ve performans etkisini söyler. Çağrı `Deleting` olur. Yarım silme başarı sayılmaz ve çağrı erişilemez kalır. Geç sonuç içeriği geri yazamaz (SC-09).
 
 ## Faz 6: Performans ve doğrulama (UC-09, SC-01–SC-11)
 - [ ] Performans servisi BR-06, BR-07 ve BR-08 ile yalnızca güncel `Final` değerlendirmeleri kullanır. Aynı tarihteki çağrılar ayrıdır. Sürümler ölçüt grafiğinde ayrıdır. Uygun veri yoksa ortalama 0 değil, `Gösterilecek veri yok` (Şekil 20).

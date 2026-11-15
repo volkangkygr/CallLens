@@ -205,6 +205,8 @@ def get_call_record(company_id: str, call_id: str) -> dict[str, str] | None:
     if not document.exists:
         return None
     data = document.to_dict() or {}
+    if data.get("companyId") != company_id or data.get("processingStatus") == "Deleting":
+        return None
     audio_path = data.get("audioPath")
     if not isinstance(audio_path, str) or not audio_path:
         return None

@@ -1,0 +1,681 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import { apiBlob, apiRequest } from "../api";
+import { callBadge, scoreLabel } from "./CallsPage";
+
+const ANSWER_LABELS = {
+  Yes: "Evet",
+  No: "Hayır",
+  Unresolved: "Yanıtlanmamış",
+};
+
+function formatCallDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return value;
+  }
+  return `${match[3]}.${match[2]}.${match[1]}`;
+}
+
+function formatStamp(value) {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return "";
+  }
+  return date.toLocaleString("tr-TR");
+}
+
+function speakerTitle(label, roles) {
+  if (roles[label] === "Customer") {
+    return "Müşteri";
+  }
+  if (roles[label] === "Representative") {
+    return "Temsilci";
+  }
+  return `Konuşmacı atanmadı (${label})`;
+}
+
+function speakerLabels(segments) {
+  return [...new Set(segments.map((segment) => segment.speakerLabel))].sort();
+}
+
+function rolesAreValid(labels, choices) {
+  if (labels.length !== 2) {
+    return false;
+  }
+  const values = labels.map((label) => choices[label]);
+  return values.filter((role) => role === "Customer").length === 1
+    && values.filter((role) => role === "Representative").length === 1;
+}
+
+function canCorrectRoles(call) {
+  if (!call || speakerLabels(call.segments).length !== 2) {
+    return false;
+  }
+  if (call.processingStatus === "Role Review" || call.processingStatus === "Completed") {
+    return true;
+  }
+  return call.processingStatus === "Failed" && call.processingStage === "evaluation";
+}
+
+export default function CallDetailPage() {
+  const { callId } = useParams();
+  const navigate = useNavigate();
+  const { user } = useOutletContext();
+  const audioRef = useRef(null);
+  const roleSync = useRef("");
+  const [call, setCall] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [pageError, setPageError] = useState("");
+  const [audioUrl, setAudioUrl] = useState("");
+  const [audioError, setAudioError] = useState("");
+  const [drafts, setDrafts] = useState({});
+  const [savingId, setSavingId] = useState("");
+  const [roleChoices, setRoleChoices] = useState({});
+  const [roleError, setRoleError] = useState("");
+  const [roleDialog, setRoleDialog] = useState(false);
+  const [savingRoles, setSavingRoles] = useState(false);
+  const [noteText, setNoteText] = useState("");
+  const [noteError, setNoteError] = useState("");
+  const [savingNote, setSavingNote] = useState(false);
+  const [deleteDialog, setDeleteDialog] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+
+  const loadCall = useCallback(async () => {
+    const token = await user.getIdToken();
+    const detail = await apiRequest(`/api/calls/${callId}`, { token });
+    setPageError("");
+    setCall(detail);
+    return detail;
+  }, [user, callId]);
+
+  useEffect(() => {
+    let active = true;
+    loadCall()
+      .catch((error) => {
+        if (active) {
+          setCall(null);
+          setPageError(error.message || "Çağrı bulunamadı.");
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [loadCall]);
+
+  useEffect(() => {
+    if (!call) {
+      return undefined;
+    }
+    const waiting = call.processingStatus === "Pending" || call.processingStatus === "Processing";
+    if (!waiting) {
+      return undefined;
+    }
+    const timer = setInterval(() => {
+      loadCall().catch((error) => {
+        setPageError(error.message || "Çağrı bulunamadı.");
+      });
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [call, loadCall]);
+
+  useEffect(() => {
+    let active = true;
+    let objectUrl = "";
+    setAudioUrl("");
+    setAudioError("");
+    user
+      .getIdToken()
+      .then((token) => apiBlob(`/api/calls/${callId}/audio`, { token }))
+      .then((blob) => {
+        const url = URL.createObjectURL(blob);
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        objectUrl = url;
+        setAudioUrl(url);
+      })
+      .catch((error) => {
+        if (active) {
+          setAudioError(error.message || "Ses dosyası bulunamadı.");
+        }
+      });
+    return () => {
+      active = false;
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+  }, [user, callId]);
+
+  useEffect(() => {
+    if (!call) {
+      return;
+    }
+    const key = `${call.callId}:${call.roleRevision}`;
+    if (roleSync.current === key) {
+      return;
+    }
+    roleSync.current = key;
+    const next = {};
+    for (const label of speakerLabels(call.segments)) {
+      const role = call.speakerRoles[label];
+      next[label] = role === "Customer" || role === "Representative" ? role : "";
+    }
+    setRoleChoices(next);
+  }, [call]);
+
+  function playFrom(startTime) {
+    const audio = audioRef.current;
+    if (!audio) {
+      return;
+    }
+    audio.currentTime = Number(startTime) || 0;
+    audio.play().catch(() => {});
+  }
+
+  async function saveDecision(questionId) {
+    const decision = drafts[questionId];
+    if (decision !== "Yes" && decision !== "No") {
+      return;
+    }
+    setSavingId(questionId);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      const detail = await apiRequest(`/api/calls/${callId}/items/${questionId}`, {
+        token,
+        method: "PUT",
+        body: { reviewerDecision: decision },
+      });
+      setCall(detail);
+      setDrafts((current) => {
+        const next = { ...current };
+        delete next[questionId];
+        return next;
+      });
+    } catch (error) {
+      setPageError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setSavingId("");
+    }
+  }
+
+  function requestRoleSave() {
+    const labels = call ? speakerLabels(call.segments) : [];
+    if (!rolesAreValid(labels, roleChoices)) {
+      setRoleError("Tam olarak bir müşteri ve bir temsilci rolü seçin.");
+      setRoleDialog(false);
+      return;
+    }
+    setRoleError("");
+    setRoleDialog(true);
+  }
+
+  async function confirmRoles() {
+    const labels = speakerLabels(call.segments);
+    setSavingRoles(true);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      const detail = await apiRequest(`/api/calls/${callId}/roles`, {
+        token,
+        method: "POST",
+        body: {
+          assignments: labels.map((label) => ({
+            speakerLabel: label,
+            role: roleChoices[label],
+          })),
+        },
+      });
+      setRoleDialog(false);
+      setCall(detail);
+    } catch (error) {
+      setRoleDialog(false);
+      setPageError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setSavingRoles(false);
+    }
+  }
+
+  async function saveNote(event) {
+    event.preventDefault();
+    if (!noteText.trim()) {
+      setNoteError("Not metni boş olamaz.");
+      return;
+    }
+    setSavingNote(true);
+    setNoteError("");
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      const detail = await apiRequest(`/api/calls/${callId}/notes`, {
+        token,
+        method: "POST",
+        body: { content: noteText },
+      });
+      setNoteText("");
+      setCall(detail);
+    } catch (error) {
+      setNoteError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setSavingNote(false);
+    }
+  }
+
+  async function confirmDelete() {
+    setDeleting(true);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      await apiRequest(`/api/calls/${callId}`, { token, method: "DELETE" });
+      navigate("/calls", { replace: true });
+    } catch (error) {
+      setDeleteDialog(false);
+      setDeleting(false);
+      const message = error.message || "Silme tamamlanamadı. Çağrı erişilemez durumda kaldı. Silmeyi sürdürebilirsiniz.";
+      try {
+        await loadCall();
+        setPageError(message);
+      } catch {
+        navigate("/calls", { replace: true, state: { pageError: message } });
+      }
+    }
+  }
+
+  async function retryCall() {
+    setRetrying(true);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      await apiRequest(`/api/calls/${callId}/retry`, { token, method: "POST" });
+      await loadCall();
+    } catch (error) {
+      setPageError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setRetrying(false);
+    }
+  }
+
+  if (loading) {
+    return <p className="text-slate-600">Yükleniyor</p>;
+  }
+
+  if (!call) {
+    return (
+      <section>
+        <Link className="text-sm text-slate-600 underline" to="/calls">
+          Çağrılara dön
+        </Link>
+        <p className="mt-4 text-sm text-red-700" role="alert">
+          {pageError || "Çağrı bulunamadı."}
+        </p>
+      </section>
+    );
+  }
+
+  const badge = callBadge(call);
+  const labels = speakerLabels(call.segments);
+  const showRoles = canCorrectRoles(call);
+  const starts = Object.fromEntries(call.segments.map((segment) => [segment.segmentId, segment.startTime]));
+
+  return (
+    <section className="max-w-4xl">
+      <Link className="text-sm text-slate-600 underline" to="/calls">
+        Çağrılara dön
+      </Link>
+      <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-semibold">{call.callId}</h1>
+          <p className="mt-1 text-sm text-slate-600">
+            {call.representativeName} · {call.representativeId} · {formatCallDate(call.callDate)}
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            {badge ? (
+              <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${badge.className}`}>
+                {badge.label}
+              </span>
+            ) : null}
+            <p className="text-sm text-slate-800">Güncel puan: {scoreLabel(call.currentScore)}</p>
+            {call.hasEvaluation ? (
+              <p className="text-sm text-slate-600">Özgün puan: {scoreLabel(call.originalScore)}</p>
+            ) : null}
+          </div>
+          {call.errorMessage ? (
+            <p className="mt-2 max-w-xl text-sm text-slate-700">{call.errorMessage}</p>
+          ) : null}
+        </div>
+        <div className="flex gap-2">
+          {call.processingStatus === "Failed" ? (
+            <button
+              type="button"
+              className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-60"
+              onClick={retryCall}
+              disabled={retrying}
+            >
+              {retrying ? "Deneniyor" : "Yeniden dene"}
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="rounded-md border border-red-300 px-3 py-2 text-sm font-medium text-red-800"
+            onClick={() => setDeleteDialog(true)}
+          >
+            Çağrıyı sil
+          </button>
+        </div>
+      </div>
+
+      {pageError ? (
+        <p className="mt-4 text-sm text-red-700" role="alert">
+          {pageError}
+        </p>
+      ) : null}
+
+      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+        <h2 className="font-medium">Ses kaydı</h2>
+        {audioUrl ? (
+          <audio ref={audioRef} className="mt-3 w-full" controls src={audioUrl} />
+        ) : null}
+        {audioError ? (
+          <p className="mt-3 text-sm text-red-700" role="alert">
+            {audioError}
+          </p>
+        ) : null}
+      </div>
+
+      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+        <h2 className="font-medium">Transkript</h2>
+        {call.segments.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-600">Transkript henüz yok.</p>
+        ) : (
+          <ul className="mt-3 flex flex-col gap-2">
+            {call.segments.map((segment) => (
+              <li key={segment.segmentId}>
+                <button
+                  type="button"
+                  className="w-full rounded-md border border-slate-200 px-3 py-2 text-left hover:bg-slate-50"
+                  onClick={() => playFrom(segment.startTime)}
+                >
+                  <span className="text-xs font-medium text-slate-500">
+                    {speakerTitle(segment.speakerLabel, call.speakerRoles)} · {segment.speakerLabel}
+                  </span>
+                  <span className="mt-1 block text-sm text-slate-900">{segment.text}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+        <h2 className="font-medium">Değerlendirme</h2>
+        {call.items.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-600">Değerlendirme henüz yok.</p>
+        ) : (
+          <ul className="mt-3 flex flex-col gap-4">
+            {call.items.map((item) => {
+              const draft = drafts[item.questionId];
+              const dirty = draft === "Yes" || draft === "No";
+              const selected = dirty ? draft : item.reviewerDecision;
+              return (
+                <li key={item.questionId} className="rounded-md border border-slate-200 p-3">
+                  <p className="text-sm font-medium text-slate-900">
+                    {item.questionId} / v{item.questionVersion}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-800">{item.questionText}</p>
+                  <p className="mt-3 text-sm text-slate-700">
+                    Özgün AI yanıtı: {ANSWER_LABELS[item.aiAnswer] || item.aiAnswer}
+                  </p>
+                  <p className="mt-1 text-sm text-slate-700">
+                    Değerlendirici kararı: {item.reviewerDecision ? ANSWER_LABELS[item.reviewerDecision] : "Yok"}
+                  </p>
+                  {item.reviewReason ? (
+                    <p
+                      className={`mt-2 text-sm ${
+                        item.uncertaintyFlag && !item.reviewerDecision
+                          ? "text-amber-950"
+                          : "text-slate-700"
+                      }`}
+                    >
+                      {item.uncertaintyFlag && !item.reviewerDecision
+                        ? `İnceleme: ${item.reviewReason}`
+                        : item.reviewReason}
+                    </p>
+                  ) : null}
+                  {item.explanation ? (
+                    <p className="mt-2 text-sm text-slate-700">{item.explanation}</p>
+                  ) : null}
+                  {item.evidence.length > 0 ? (
+                    <ul className="mt-2 flex flex-col gap-1">
+                      {item.evidence.map((entry) => (
+                        <li key={`${entry.segmentId}-${entry.quote}`}>
+                          <button
+                            type="button"
+                            className="text-left text-sm text-slate-600 underline"
+                            onClick={() => playFrom(starts[entry.segmentId] ?? 0)}
+                          >
+                            {entry.segmentId}: {entry.quote}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                  <fieldset className="mt-3 flex gap-4 text-sm">
+                    <legend className="sr-only">Karar</legend>
+                    {["Yes", "No"].map((value) => (
+                      <label key={value} className="inline-flex items-center gap-2">
+                        <input
+                          type="radio"
+                          name={`decision-${item.questionId}`}
+                          checked={selected === value}
+                          onChange={() =>
+                            setDrafts((current) => ({ ...current, [item.questionId]: value }))
+                          }
+                        />
+                        {ANSWER_LABELS[value]}
+                      </label>
+                    ))}
+                  </fieldset>
+                  {dirty && draft !== item.reviewerDecision ? (
+                    <div className="mt-3">
+                      <p className="text-xs text-slate-500">
+                        Seçim kaydedilmedi. Puan kayıtlı değerde kalır.
+                      </p>
+                      <div className="mt-2 flex gap-2">
+                        <button
+                          type="button"
+                          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm text-white disabled:opacity-60"
+                          onClick={() => saveDecision(item.questionId)}
+                          disabled={savingId === item.questionId}
+                        >
+                          {savingId === item.questionId ? "Kaydediliyor" : "Kaydet"}
+                        </button>
+                        <button
+                          type="button"
+                          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                          onClick={() =>
+                            setDrafts((current) => {
+                              const next = { ...current };
+                              delete next[item.questionId];
+                              return next;
+                            })
+                          }
+                        >
+                          İptal
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {call.items.length === 0 && call.questions.length > 0 ? (
+          <ul className="mt-3 text-sm text-slate-700">
+            {call.questions.map((question) => (
+              <li key={question.questionId}>
+                {question.questionId} / v{question.version}: {question.text}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+
+      {showRoles ? (
+        <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+          <h2 className="font-medium">Konuşmacı rolleri</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Her konuşmacı için bir rol seçin. Bir müşteri ve bir temsilci gerekir.
+          </p>
+          <div className="mt-3 flex flex-col gap-3">
+            {labels.map((label) => (
+              <label key={label} className="text-sm text-slate-800">
+                {label}
+                <select
+                  className="mt-1 block w-full max-w-xs rounded-md border border-slate-300 px-3 py-2"
+                  value={roleChoices[label] ?? ""}
+                  onChange={(event) =>
+                    setRoleChoices((current) => ({ ...current, [label]: event.target.value }))
+                  }
+                >
+                  <option value="">Seçin</option>
+                  <option value="Customer">Müşteri</option>
+                  <option value="Representative">Temsilci</option>
+                </select>
+              </label>
+            ))}
+          </div>
+          {roleError ? (
+            <p className="mt-3 text-sm text-red-700" role="alert">
+              {roleError}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            className="mt-4 rounded-md bg-slate-900 px-3 py-2 text-sm text-white"
+            onClick={requestRoleSave}
+          >
+            Rolleri kaydet
+          </button>
+        </div>
+      ) : null}
+
+      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+        <h2 className="font-medium">Genel notlar</h2>
+        <p className="mt-2 text-sm text-slate-600">Notlar puanı değiştirmez.</p>
+        {call.notes.length === 0 ? (
+          <p className="mt-3 text-sm text-slate-600">Henüz not yok.</p>
+        ) : (
+          <ul className="mt-3 flex flex-col gap-3">
+            {call.notes.map((note) => (
+              <li key={note.noteId} className="rounded-md border border-slate-200 px-3 py-2">
+                <p className="text-sm text-slate-900">{note.content}</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  {note.authorEmail || note.authorId}
+                  {note.createdAt ? ` · ${formatStamp(note.createdAt)}` : ""}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+        <form onSubmit={saveNote} className="mt-4">
+          <label className="block text-sm font-medium text-slate-800" htmlFor="note">
+            Yeni not
+          </label>
+          <textarea
+            id="note"
+            value={noteText}
+            onChange={(event) => setNoteText(event.target.value)}
+            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            rows={3}
+          />
+          {noteError ? (
+            <p className="mt-2 text-sm text-red-700" role="alert">
+              {noteError}
+            </p>
+          ) : null}
+          <button
+            type="submit"
+            className="mt-3 rounded-md bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-60"
+            disabled={savingNote}
+          >
+            {savingNote ? "Kaydediliyor" : "Notu kaydet"}
+          </button>
+        </form>
+      </div>
+
+      {roleDialog ? (
+        <div className="fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
+          <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-lg" role="dialog">
+            <h2 className="text-lg font-semibold">Rol düzeltmesini onayla</h2>
+            <p className="mt-3 text-sm text-slate-700">
+              {call.hasEvaluation
+                ? "Onay, mevcut değerlendirmeyi ve tüm değerlendirici kararlarını siler. Ses, transkript, korunan sorular ve genel notlar kalır. Ardından aynı transkript ile yeniden değerlendirme kuyruğa alınır."
+                : "Kayıtlı bir değerlendirme yok. Onay, seçilen rolleri kaydeder ve ilk değerlendirmeyi aynı transkript ile kuyruğa alır. Varsayılan rol veya puan üretilmez."}
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                onClick={() => setRoleDialog(false)}
+                disabled={savingRoles}
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                className="rounded-md bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-60"
+                onClick={confirmRoles}
+                disabled={savingRoles}
+              >
+                {savingRoles ? "Kaydediliyor" : "Onayla"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {deleteDialog ? (
+        <div className="fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
+          <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-lg" role="dialog">
+            <h2 className="text-lg font-semibold">{call.callId} silinsin mi?</h2>
+            <p className="mt-3 text-sm text-slate-700">
+              Ses kaydı, transkript, korunan soru kopyası, değerlendirme, yanıt kararları ve notlar
+              kaldırılacak. Çağrıya erişim kapanacak ve çağrı performans hesabından çıkacak.
+            </p>
+            <div className="mt-4 flex justify-end gap-2">
+              <button
+                type="button"
+                className="rounded-md border border-slate-300 px-3 py-2 text-sm"
+                onClick={() => setDeleteDialog(false)}
+                disabled={deleting}
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                className="rounded-md bg-red-700 px-3 py-2 text-sm text-white disabled:opacity-60"
+                onClick={confirmDelete}
+                disabled={deleting}
+              >
+                {deleting ? "Siliniyor" : "Sil"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
