@@ -2,9 +2,17 @@ fastapi>=0.115
 uvicorn[standard]>=0.32
 pydantic-settings>=2.6
 firebase-admin>=6.6
+google-genai>=1.0
 python-multipart>=0.0.9
 mutagen>=1.47
 faster-whisper>=1.1.0
+# decode_audio, av.open(..., metadata_errors=) çağırır. PyAV 16 bu argümanı kaldırdı.
+av>=14,<16
 pyannote.audio>=3.3.1,<4
-torch>=2.2.0
-torchaudio>=2.2.0
+# pyannote 3.x hf_hub_download(..., use_auth_token=) kullanır. 1.0 bunu kaldırdı.
+huggingface_hub>=0.23,<1
+# pyannote.audio 3.x, torchaudio 2.9+ içindeki AudioMetaData kaldırmasıyla açılmaz.
+# pytorch-metric-learning 3.x ise torch>=2.14 ister; 2.8.1 bu torch ile uyumludur.
+torch==2.8.0
+torchaudio==2.8.0
+pytorch-metric-learning==2.8.1

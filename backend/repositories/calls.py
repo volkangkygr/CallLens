@@ -139,7 +139,7 @@ def commit_accepted_call(
     }
 
 
-def list_call_records(company_id: str) -> list[dict[str, str | None]]:
+def list_call_records(company_id: str) -> list[dict]:
     database = get_firestore()
     documents = (
         database.collection("companies")
@@ -160,6 +160,14 @@ def list_call_records(company_id: str) -> list[dict[str, str | None]]:
             continue
         stage = data.get("processingStage")
         message = data.get("errorMessage")
+        evaluation_status = data.get("evaluationStatus")
+        score = data.get("currentScore")
+        if evaluation_status not in {"Provisional", "Final"}:
+            evaluation_status = None
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            current_score = None
+        else:
+            current_score = float(score)
         items.append(
             {
                 "callId": call_id,
@@ -168,8 +176,8 @@ def list_call_records(company_id: str) -> list[dict[str, str | None]]:
                 "processingStatus": status,
                 "processingStage": stage if isinstance(stage, str) and stage else None,
                 "errorMessage": message if isinstance(message, str) and message else None,
-                "evaluationStatus": None,
-                "currentScore": None,
+                "evaluationStatus": evaluation_status,
+                "currentScore": current_score,
             }
         )
 

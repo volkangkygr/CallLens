@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 15 Kasım 2026
-**Aktif faz:** Faz 4 — Rol tespiti, değerlendirme ve puan
+**Aktif faz:** Faz 5 — İnceleme, düzeltme, not ve silme
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -25,6 +25,9 @@
 - [x] Konuşma işi FastAPI yaşam döngüsünde, istek döngüsünü bekletmeden çalışır. `faster-whisper` `small` `int8` bittikten sonra model bırakılır; ardından `pyannote/speaker-diarization-3.1` çalışır. `HF_TOKEN` ortam değişkenindedir ve günlüğe yazılmaz.
 - [x] Tam iki konuşmacı etiketinde segmentler `segments/SEG-001` biçiminde `order`, `speakerLabel`, `startTime`, `endTime` ve `text` olarak yazılır. Çağrı `Pending`, görev `stage=evaluation` olur. Liste rozeti **Beklemede** kalır ve **Transkript hazır** yazar. Rol ve puan üretilmez.
 - [x] ASR, diarization veya konuşmacı sayısı hatasında çağrı ve görev Türkçe `errorMessage` ile `Failed` olur. Ses dosyası, çağrı meta verisi ve `questionSnapshot` durur. `POST /api/calls/{callId}/retry` aynı çağrıyı ilk eksik konuşma adımından kuyruğa alır.
+- [x] `evaluation` aşamasındaki görev, konuşma ile aynı tek yuvada alınır. Segmentler doluysa Whisper yeniden çalışmaz. Kayıtlı `questionSnapshot` üzerinden `google-genai` yapılandırılmış çıktı istenir. Puan BR-03 ile Python’da hesaplanır.
+- [x] Geçerli yanıt `evaluations/EV-{roleRevision}` ve `items/{questionId}` altına yazılır; çağrı ancak o zaman `Completed` olur ve liste `Provisional` / `Final` ile güncel puanı gösterir. Rol kurulamazsa `Role Review`, puan yoktur. Eksik soru, uydurma kanıt, boş anlık kopya veya model hatası `Failed` olur; segmentler durur.
+- [x] Şirket A `C-001` üzerinde değerlendirme adımı çalıştı. Eski anahtar `402` verdiği için çağrı önce `evaluation_failed` kaldı; segmentler durdu. Yeni anahtarla `gemini-3.5-flash` değerlendirmeyi yazdı: `SPEAKER_00` müşteri, `SPEAKER_02` temsilci, `evaluations/EV-001` içinde `S-001` ve `S-002` için `Yes`, durum `Final`, güncel puan 100. 25 segment duruyor. Yeni hesaplar `gemini-2.5-flash` kullanamıyor.
 
 ## Sıradaki adım
-1. Faz 4: `google-genai` ile konuşmacı rolleri, `questionSnapshot` üzerinden değerlendirme, puan ve `Provisional` / `Final` durumu. `evaluation` aşamasındaki görev bu fazda alınacak.
+1. Faz 5: çağrı detayı, yanıt düzeltme, rol düzeltme, genel not ve silme.

@@ -42,10 +42,7 @@ function formatCallDate(value) {
 }
 
 function needsStatusPoll(call) {
-  if (call.processingStatus === "Processing") {
-    return true;
-  }
-  return call.processingStatus === "Pending" && call.processingStage !== "evaluation";
+  return call.processingStatus === "Processing" || call.processingStatus === "Pending";
 }
 
 export default function CallsPage() {
@@ -169,6 +166,9 @@ export default function CallsPage() {
                       ) : null}
                       {call.processingStatus === "Failed" && call.errorMessage ? (
                         <p className="mt-1 max-w-xs text-xs text-red-700">{call.errorMessage}</p>
+                      ) : null}
+                      {call.processingStatus === "Role Review" && call.errorMessage ? (
+                        <p className="mt-1 max-w-xs text-xs text-amber-950">{call.errorMessage}</p>
                       ) : null}
                       {call.processingStatus === "Failed" ? (
                         <button

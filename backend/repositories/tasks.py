@@ -18,6 +18,7 @@ class TaskWork(NamedTuple):
     role_revision: int
     audio_path: str
     owner_id: str
+    stage: str
 
 
 class RetryNotAllowed(Exception):
@@ -28,6 +29,16 @@ class RetryNotAllowed(Exception):
 
 def is_speech_stage(stage: object) -> bool:
     return stage is None or stage == "speech"
+
+
+def is_worker_stage(stage: object) -> bool:
+    return stage is None or stage in {"speech", "evaluation"}
+
+
+def next_stage_for_retry(processing_stage: object) -> str:
+    if processing_stage == "evaluation":
+        return "evaluation"
+    return "speech"
 
 
 def coerce_datetime(value: object) -> datetime | None:
@@ -65,33 +76,24 @@ def choose_claim(
     owner_id: str,
     now: datetime,
 ) -> dict | None | str:
-    speech_active = [
-        item
-        for item in active
-        if item.get("state") == "Active" and is_speech_stage(item.get("stage"))
-    ]
-    blocking = [
-        item
-        for item in active
-        if item.get("state") == "Active" and not is_speech_stage(item.get("stage"))
-    ]
-    if blocking:
-        return "busy"
-    own = [item for item in speech_active if item.get("ownerId") == owner_id]
+    active_items = [item for item in active if item.get("state") == "Active"]
+    workable = [item for item in active_items if is_worker_stage(item.get("stage"))]
+    unknown = [item for item in active_items if not is_worker_stage(item.get("stage"))]
+    own = [item for item in workable if item.get("ownerId") == owner_id]
     if own:
         return min(own, key=enqueue_sort_value)
     held = [
         item
-        for item in speech_active
+        for item in workable
         if item.get("ownerId")
         and item.get("ownerId") != owner_id
         and not is_stale_timestamp(item.get("lastUpdated"), now)
     ]
-    if held:
+    if held or unknown:
         return "busy"
     recoverable = [
         item
-        for item in speech_active
+        for item in workable
         if not item.get("ownerId") or is_stale_timestamp(item.get("lastUpdated"), now)
     ]
     if recoverable:
@@ -99,7 +101,7 @@ def choose_claim(
     waiting = [
         item
         for item in pending
-        if item.get("state") == "Pending" and is_speech_stage(item.get("stage"))
+        if item.get("state") == "Pending" and is_worker_stage(item.get("stage"))
     ]
     if not waiting:
         return None
@@ -243,8 +245,7 @@ def requeue_failed_call(company_id: str, call_id: str) -> dict[str, str | None]:
         revision = call.get("roleRevision")
         if not isinstance(revision, int):
             raise RetryNotAllowed("state")
-        speech_done = call.get("processingStage") == "evaluation"
-        next_stage = "evaluation" if speech_done else "speech"
+        next_stage = next_stage_for_retry(call.get("processingStage"))
         failed = [item for item in matched if item.get("state") == "Failed"]
         others = [item for item in matched if item.get("state") not in {"Failed", "Invalidated"}]
         stamp = firestore.SERVER_TIMESTAMP
@@ -302,7 +303,7 @@ def requeue_failed_call(company_id: str, call_id: str) -> dict[str, str | None]:
                     "lastUpdated": stamp,
                 },
             )
-        stage_value = "evaluation" if speech_done else None
+        stage_value = "evaluation" if next_stage == "evaluation" else None
         transaction.update(
             call_ref,
             {
@@ -426,10 +427,13 @@ def _activate(
     audio_path = call.get("audioPath")
     if not isinstance(audio_path, str):
         audio_path = ""
+    stage = chosen.get("stage")
+    if stage != "evaluation":
+        stage = "speech"
     stamp = firestore.SERVER_TIMESTAMP
     task_update: dict = {
         "state": "Active",
-        "stage": "speech",
+        "stage": stage,
         "ownerId": owner_id,
         "lastUpdated": stamp,
         "errorCategory": None,
@@ -444,12 +448,12 @@ def _activate(
         call_ref,
         {
             "processingStatus": "Processing",
-            "processingStage": "speech",
+            "processingStage": stage,
             "errorCategory": None,
             "errorMessage": None,
         },
     )
-    return TaskWork(task_id, company_id, call_id, revision, audio_path, owner_id)
+    return TaskWork(task_id, company_id, call_id, revision, audio_path, owner_id, stage)
 
 
 def _load_tasks(transaction: firestore.Transaction, query) -> list[dict]:

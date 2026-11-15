@@ -29,11 +29,11 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Başarısız adım ara çıktıyı silmez. Yeniden deneme aynı `callId` ile ilk eksik adımdan kuyruğa girer (SC-10).
 
 ## Faz 4: Rol tespiti, değerlendirme ve puan (UC-04 adım 6–8, SC-11)
-- [ ] `google-genai` yapılandırılmış çıktı ile konuşmacı rolleri: `Customer`, `Representative` veya `Role Review`. Rol kurulamazsa puan yoktur ve yuva bırakılır.
-- [ ] Roller kurulunca `questionSnapshot` üzerindeki her soru için `Yes`, `No` veya `Unresolved`, açıklama, transkript kanıtı ve `uncertaintyFlag` üretilir.
-- [ ] `AIResponseValidator` eksik veya bozuk çıktıyı `Failed` yapar. Eksik soru atlanıp `Final` yazılmaz.
-- [ ] Puan motoru BR-01–BR-04 uygular. Özgün AI puanı ile güncel puan ayrı alanlardadır. Değerlendirme `Provisional` veya `Final` olur. Çağrının `processingStatus` değeri ancak kayıt başarılıysa `Completed` olur.
-- [ ] Yazmadan önce çağrı vardır, `Deleting` değildir, `roleRevision` eşleşir ve görev `Invalidated` değildir.
+- [x] `google-genai` yapılandırılmış çıktı ile konuşmacı rolleri: `Customer`, `Representative` veya `Role Review`. Rol kurulamazsa puan yoktur ve yuva bırakılır.
+- [x] Roller kurulunca `questionSnapshot` üzerindeki her soru için `Yes`, `No` veya `Unresolved`, açıklama, transkript kanıtı ve `uncertaintyFlag` üretilir.
+- [x] `AIResponseValidator` eksik veya bozuk çıktıyı `Failed` yapar. Eksik soru atlanıp `Final` yazılmaz.
+- [x] Puan motoru BR-01–BR-04 uygular. Özgün AI puanı ile güncel puan ayrı alanlardadır. Değerlendirme `Provisional` veya `Final` olur. Çağrının `processingStatus` değeri ancak kayıt başarılıysa `Completed` olur.
+- [x] Yazmadan önce çağrı vardır, `Deleting` değildir, `roleRevision` eşleşir ve görev `Invalidated` değildir.
 
 ## Faz 5: İnceleme, düzeltme, not ve silme (UC-05–UC-10)
 - [ ] Çağrı detayı: yetkili ses oynatıcı, konuşmacı etiketli transkript, özgün AI yanıtı, değerlendirici kararı, kanıt, inceleme gerekçesi, Geçici veya Kesin puan. Puan yoksa `Henüz yok`.

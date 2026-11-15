@@ -142,6 +142,16 @@ def _diarize(samples, token: str) -> list[dict]:
     import torch
     from pyannote.audio import Pipeline
 
+    # pyannote 3.1 kontrol noktaları TorchVersion ve Lightning nesneleri taşır.
+    # torch 2.6+ bunları weights_only=True ile açmaz. Model Hugging Face'teki
+    # sabit pyannote kaydıdır.
+    original_load = torch.load
+
+    def _load_trusted_checkpoint(*args, **kwargs):
+        kwargs["weights_only"] = False
+        return original_load(*args, **kwargs)
+
+    torch.load = _load_trusted_checkpoint
     pipeline = None
     waveform = None
     try:
@@ -176,6 +186,7 @@ def _diarize(samples, token: str) -> list[dict]:
             raise SpeechFailed("diarization_config") from None
         raise SpeechFailed("speech_processing") from None
     finally:
+        torch.load = original_load
         del waveform
         del pipeline
         gc.collect()

@@ -15,6 +15,7 @@ class Settings(BaseSettings):
 
     firebase_service_account_path: str = "serviceAccountKey.json"
     gemini_api_key: str = ""
+    gemini_model: str = "gemini-3.5-flash"
     hf_token: str = ""
 
     def service_account_file(self) -> Path:

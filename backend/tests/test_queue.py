@@ -4,7 +4,9 @@ from datetime import datetime, timedelta, timezone
 from repositories.tasks import (
     choose_claim,
     is_speech_stage,
+    is_worker_stage,
     is_stale_timestamp,
+    next_stage_for_retry,
     write_gate,
 )
 
@@ -40,16 +42,33 @@ class QueueSelectionTests(unittest.TestCase):
         self.assertFalse(is_stale_timestamp(FRESH, NOW))
         self.assertTrue(is_stale_timestamp(STALE, NOW))
 
-    def test_oldest_pending_speech_task_is_claimed(self):
-        older = task(taskId="old", createdAt=STALE, lastUpdated=STALE)
-        newer = task(taskId="new", callId="C-002", createdAt=FRESH, lastUpdated=FRESH)
-        evaluation = task(
+    def test_oldest_pending_task_is_claimed_across_stages(self):
+        older_speech = task(taskId="old", createdAt=STALE, lastUpdated=STALE)
+        newer_speech = task(taskId="new", callId="C-002", createdAt=FRESH, lastUpdated=FRESH)
+        older_evaluation = task(
             taskId="eval",
             callId="C-003",
             stage="evaluation",
             createdAt=STALE - timedelta(hours=1),
         )
-        chosen = choose_claim([], [newer, evaluation, older], "worker-a", NOW)
+        chosen = choose_claim(
+            [],
+            [newer_speech, older_evaluation, older_speech],
+            "worker-a",
+            NOW,
+        )
+        self.assertEqual(chosen["taskId"], "eval")
+
+    def test_older_speech_is_claimed_before_newer_evaluation(self):
+        older = task(taskId="old", createdAt=STALE, lastUpdated=STALE)
+        newer = task(
+            taskId="eval",
+            callId="C-002",
+            stage="evaluation",
+            createdAt=FRESH,
+            lastUpdated=FRESH,
+        )
+        chosen = choose_claim([], [newer, older], "worker-a", NOW)
         self.assertEqual(chosen["taskId"], "old")
 
     def test_pending_without_created_at_uses_last_updated(self):
@@ -80,19 +99,41 @@ class QueueSelectionTests(unittest.TestCase):
         chosen = choose_claim([active], [], "worker-a", NOW)
         self.assertEqual(chosen["taskId"], "task-1")
 
-    def test_evaluation_active_task_holds_the_slot(self):
+    def test_fresh_evaluation_active_task_holds_the_slot(self):
         active = task(
+            state="Active",
+            stage="evaluation",
+            ownerId="worker-b",
+            lastUpdated=FRESH,
+        )
+        pending = task(taskId="waiting", callId="C-002")
+        self.assertEqual(choose_claim([active], [pending], "worker-a", NOW), "busy")
+
+    def test_stale_evaluation_active_task_is_reclaimed(self):
+        active = task(
+            taskId="stuck",
             state="Active",
             stage="evaluation",
             ownerId="worker-b",
             lastUpdated=STALE,
         )
-        pending = task(taskId="waiting", callId="C-002")
-        self.assertEqual(choose_claim([active], [pending], "worker-a", NOW), "busy")
+        pending = task(taskId="waiting", callId="C-002", stage="speech")
+        chosen = choose_claim([active], [pending], "worker-a", NOW)
+        self.assertEqual(chosen["taskId"], "stuck")
 
-    def test_no_speech_work_returns_none(self):
+    def test_pending_evaluation_is_claimed(self):
         evaluation = task(stage="evaluation")
-        self.assertIsNone(choose_claim([], [evaluation], "worker-a", NOW))
+        chosen = choose_claim([], [evaluation], "worker-a", NOW)
+        self.assertEqual(chosen["taskId"], "task-1")
+        self.assertIsNone(choose_claim([], [], "worker-a", NOW))
+
+    def test_retry_keeps_evaluation_when_transcript_is_saved(self):
+        self.assertEqual(next_stage_for_retry("evaluation"), "evaluation")
+        self.assertEqual(next_stage_for_retry("speech"), "speech")
+        self.assertEqual(next_stage_for_retry(None), "speech")
+        self.assertTrue(is_worker_stage("evaluation"))
+        self.assertTrue(is_worker_stage("speech"))
+        self.assertTrue(is_worker_stage(None))
 
 
 class WriteGateTests(unittest.TestCase):

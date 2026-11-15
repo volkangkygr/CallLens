@@ -1,6 +1,7 @@
 import logging
 
 from repositories.tasks import TaskWork, fail_speech, save_transcript
+from services.evaluation import process_evaluation
 from workers.speech import SpeechFailed, build_transcript
 
 logger = logging.getLogger(__name__)
@@ -14,6 +15,9 @@ MESSAGES = {
 
 
 def process_claimed(work: TaskWork) -> None:
+    if work.stage == "evaluation":
+        process_evaluation(work)
+        return
     try:
         segments = build_transcript(work.company_id, work.call_id, work.audio_path)
     except SpeechFailed as error:

@@ -22,7 +22,7 @@ async def run_worker(stop: asyncio.Event) -> None:
             work = await asyncio.to_thread(claim_speech_task, owner_id)
         except Exception:
             if not claim_failed:
-                logger.error("stage=speech errorCategory=task_claim_failed")
+                logger.error("stage=claim errorCategory=task_claim_failed")
                 claim_failed = True
             await _wait(stop, _CLAIM_BACKOFF_SECONDS)
             continue
@@ -68,7 +68,7 @@ async def _heartbeat(stop: asyncio.Event, work) -> None:
                 "callId=%s taskId=%s stage=%s errorCategory=%s",
                 work.call_id,
                 work.task_id,
-                "speech",
+                work.stage,
                 "task_heartbeat_failed",
             )
 
