@@ -440,6 +440,8 @@ def _activate(
     }
     if chosen.get("state") != "Active" or chosen.get("startedAt") is None:
         task_update["startedAt"] = stamp
+    if stage == "speech" and chosen.get("speechStartedAt") is None:
+        task_update["speechStartedAt"] = stamp
     transaction.update(
         database.collection("processingTasks").document(task_id),
         task_update,

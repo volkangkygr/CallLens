@@ -33,6 +33,28 @@
 - [x] `POST /api/calls/{callId}/roles` bir `Customer` ve bir `Representative` ister. `roleRevision` artar, eski değerlendirme silinir, görev `evaluation` aşamasıyla kuyruğa girer. Segmentler, anlık kopya, notlar ve ses kalır.
 - [x] `POST /api/calls/{callId}/notes` yazarı ve zamanı olan genel not ekler. Puan yazılmaz.
 - [x] `DELETE /api/calls/{callId}` çağrıyı `Deleting` yapar, açık görevleri `Invalidated` işaretler, sonra sesi ve alt koleksiyonları siler. Yarım silme `503` döner; çağrı erişilemez kalır ve listeden sürdürülebilir.
+- [x] `GET /api/performance` oturum şirketinin güncel `Final` çağrılarından şirket ortalamasını, temsilci ortalamalarını, ayrı çağrı noktalarını ve `S-001 / v1` biçiminde ölçüt yüzdelerini hesaplar. Uygun veri yoksa ortalama `null` döner. Bilinmeyen temsilci `404` olur. Tarih aralığı filtresi yoktur.
+- [x] Performans ekranı şirket özetini, temsilci tablosunu, aynı tarihteki çağrıları ayrı noktalar olarak ve soru sürümlerini ayrı çubuklar olarak gösterir. Sayı yoksa `0` yerine «Gösterilecek veri yok» yazar.
+
+## Senaryo doğrulaması
+- SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.
+- SC-02: Şirket A `C-001` kesin puanı 100,0 ve performans hesabına giriyor. Şekil 15’teki 60, 100 ve 80 ortalaması `tests/test_performance.py` içinde 80 olarak doğrulandı.
+- SC-03: `tests/test_review.py` belirsiz yanıtın karar sonrası 80 ve `Final` olduğunu doğrular. `Provisional` performans ortalamasının dışında kalır.
+- SC-04: Rol düzeltmesi puanı ve değerlendirme durumunu temizler. Güncel sürümle eşleşmeyen eski değerlendirme ortalamaya girmez.
+- SC-05: Yanıt düzeltmesi özgün AI alanını değiştirmez. Ölçüt, değerlendirici kararını geçerli yanıt sayar.
+- SC-06: `S-001 / v1` ile `S-001 / v2` ayrı yüzde üretir.
+- SC-07: AAC ve diğer geçersiz yüklemeler Faz 2’de Türkçe `422` ile reddedildi. Bu turda yeni ses yüklenmedi.
+- SC-08: Şirket B oturumuyla Şirket A `C-001` çağrısı, sesi, `S-001` yanıt düzeltmesi ve silmesi `404` döndü. Şirket B performansında Şirket A temsilcisi `404`, boş şirket ortalaması `null`. Şirket A puanı 100,0 kaldı.
+- SC-09: Silme çağrıyı `Deleting` yapar ve puanı temizler. `Deleting` kayıt performans testinde hariçtir. Gecikmiş sonuç denemesi bu turda tekrar çalıştırılmadı.
+- SC-10: Başarısız değerlendirme sonrası aynı çağrının yeniden denenmesi Faz 3 ve Faz 4’te `C-001` üzerinde doğrulandı. Bu turda yeni deneme yapılmadı.
+- SC-11: `Role Review` puan üretmez ve performans testinde ortalamaya girmez.
+
+## NFR ölçümü
+Ortam: MacBook Air M1, 8 GB. Konuşma yapılandırması `faster-whisper` `small` `int8`, ardından `pyannote/speaker-diarization-3.1`. İki model ayrı süreçlerde yüklendi. Whisper tepe RSS 664 MB, pyannote tepe RSS 509 MB. Aynı anda kalıcı tutulmadılar.
+
+Eldeki kayıt Şirket A `C-001`: 175,0 saniye, 4,2 MB MP3. On dakikalık kayıt olmadığı için NFR-10’daki 15 dakika ve %90 eşiği bu örnekle karara bağlanmadı. Görev `d96d1ee2edb34c2cbb8dcfd8405d1360` kabul zamanı 18:02:04 UTC, `startedAt` 19:26:09 UTC, `lastUpdated` 19:33:44 UTC. Bu aralık başarısız denemeyi ve yeniden denemeden önceki beklemeyi de içerir; temiz kuyruk, aktif konuşma ve uçtan uca süre değildir. `startedAt` ile kayıtlı değerlendirme arasındaki süre 455 saniyedir ve yalnız değerlendirme yeniden denemesini kapsar. Sonraki tamamlanan değerlendirme göreve `speechStartedAt`, `queueWaitSeconds`, `activeSeconds` ve `endToEndSeconds` yazar.
+
+Chrome masaüstü, geliştirme sunucusu, şirkette 1 çağrı. Belge yüklemesi 39–117 ms. İlk veri yanıtları: çağrı listesi 416 ms, çağrı detayı 1251 ms, sorular 365 ms, performans 1542 ms. Ses isteği 3078 ms sürdü ve detay süresi hesabının dışındadır. React `StrictMode` aynı isteği ikinci kez attı; ikinci yanıtlar 791 ms, 3034 ms, 1517 ms ve 2402 ms oldu. Safari bu oturumda ölçülmedi.
 
 ## Sıradaki adım
-1. Faz 6: performans hesabı ve SC-01–SC-11 doğrulaması.
+1. On dakikalık kayıtla NFR-10 turunu ve Safari sayfa ölçümünü tamamlamak.

@@ -43,6 +43,6 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Silme iki adımlıdır. Onay, silinecek içeriği ve performans etkisini söyler. Çağrı `Deleting` olur. Yarım silme başarı sayılmaz ve çağrı erişilemez kalır. Geç sonuç içeriği geri yazamaz (SC-09).
 
 ## Faz 6: Performans ve doğrulama (UC-09, SC-01–SC-11)
-- [ ] Performans servisi BR-06, BR-07 ve BR-08 ile yalnızca güncel `Final` değerlendirmeleri kullanır. Aynı tarihteki çağrılar ayrıdır. Sürümler ölçüt grafiğinde ayrıdır. Uygun veri yoksa ortalama 0 değil, `Gösterilecek veri yok` (Şekil 20).
-- [ ] SC-01’den SC-11’e kadar senaryo testi. SC-08, Şirket A hesabıyla Şirket B çağrısı, sesi, yanıt düzeltmesi, performansı ve silmesini dener.
-- [ ] M1 ölçümü: bellek, kuyruk süresi, aktif işlem süresi ve uçtan uca süre. On dakikalık kayıt hedefi NFR-10’daki 15 dakika ve %90 eşiğidir. Sayfa açılışı NFR-09’daki 3 saniye hedefiyle Chrome ve Safari’de bakılır.
+- [x] Performans servisi BR-06, BR-07 ve BR-08 ile yalnızca güncel `Final` değerlendirmeleri kullanır. Aynı tarihteki çağrılar ayrıdır. Sürümler ölçüt grafiğinde ayrıdır. Uygun veri yoksa ortalama 0 değil, `Gösterilecek veri yok` (Şekil 20).
+- [x] SC-01’den SC-11’e kadar senaryo testi. SC-08, Şirket A hesabıyla Şirket B çağrısı, sesi, yanıt düzeltmesi, performansı ve silmesini dener.
+- [x] M1 ölçümü: bellek, kuyruk süresi, aktif işlem süresi ve uçtan uca süre. On dakikalık kayıt hedefi NFR-10’daki 15 dakika ve %90 eşiğidir. Sayfa açılışı NFR-09’daki 3 saniye hedefiyle Chrome ve Safari’de bakılır.

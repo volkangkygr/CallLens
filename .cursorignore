@@ -1,0 +1,21 @@
+# Bağımlılıklar (En çok RAM/CPU yiyen klasörler)
+**/node_modules/
+**/.venv/
+**/venv/
+**/__pycache__/
+**/*.pyc
+**/dist/
+**/build/
+
+# Ses dosyaları ve yerel depolar
+backend/storage/**
+
+# Gizli anahtarlar (Güvenlik)
+**/.env
+**/.env.*
+**/serviceAccountKey.json
+
+# Git ve önbellek
+**/.git/objects/
+**/.cache/
+**/*.log

@@ -1,8 +1,11 @@
+from datetime import datetime, timezone
+
 from firebase_admin import firestore
 
 from core.firebase import get_firestore
 from repositories.tasks import TaskWork, write_gate
 from schemas.evaluation import PreparedEvaluation
+from services.processing_time import processing_durations
 
 
 def evaluation_id_for(role_revision: int) -> str:
@@ -34,7 +37,7 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
 
     @firestore.transactional
     def _commit(transaction: firestore.Transaction) -> str:
-        gate = _gate(transaction, task_ref, call_ref, work)
+        gate, task, call = _gate(transaction, task_ref, call_ref, work)
         if gate == "invalidate":
             _mark_invalidated(transaction, task_ref)
             return "invalidate"
@@ -84,6 +87,16 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
                 "currentScore": prepared.current_score,
             },
         )
+        finished = datetime.now(timezone.utc)
+        speech_started = task.get("speechStartedAt")
+        if not isinstance(speech_started, datetime):
+            speech_started = task.get("startedAt")
+        accepted = call.get("createdAt") if isinstance(call, dict) else None
+        durations = processing_durations(
+            accepted if isinstance(accepted, datetime) else None,
+            speech_started if isinstance(speech_started, datetime) else None,
+            finished,
+        )
         transaction.update(
             task_ref,
             {
@@ -92,6 +105,8 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
                 "ownerId": None,
                 "errorCategory": None,
                 "lastUpdated": firestore.SERVER_TIMESTAMP,
+                "evaluatedAt": finished,
+                **durations,
             },
         )
         return "ok"
@@ -113,7 +128,7 @@ def fail_evaluation(
 
     @firestore.transactional
     def _fail(transaction: firestore.Transaction) -> str:
-        gate = _gate(transaction, task_ref, call_ref, work)
+        gate, _task, _call = _gate(transaction, task_ref, call_ref, work)
         if gate == "invalidate":
             _mark_invalidated(transaction, task_ref)
             return "invalidated"
@@ -153,7 +168,7 @@ def complete_role_review(work: TaskWork, message: str) -> str:
 
     @firestore.transactional
     def _complete(transaction: firestore.Transaction) -> str:
-        gate = _gate(transaction, task_ref, call_ref, work)
+        gate, _task, _call = _gate(transaction, task_ref, call_ref, work)
         if gate == "invalidate":
             _mark_invalidated(transaction, task_ref)
             return "invalidated"
@@ -186,7 +201,7 @@ def complete_role_review(work: TaskWork, message: str) -> str:
     return _complete(transaction)
 
 
-def _gate(transaction, task_ref, call_ref, work: TaskWork) -> str:
+def _gate(transaction, task_ref, call_ref, work: TaskWork) -> tuple[str, dict, dict | None]:
     task_snapshot = task_ref.get(transaction=transaction)
     call_snapshot = call_ref.get(transaction=transaction)
     if task_snapshot.exists:
@@ -194,7 +209,7 @@ def _gate(transaction, task_ref, call_ref, work: TaskWork) -> str:
     else:
         task = {"state": "Invalidated"}
     call = call_snapshot.to_dict() if call_snapshot.exists else None
-    return write_gate(
+    gate = write_gate(
         task,
         call,
         owner_id=work.owner_id,
@@ -202,6 +217,7 @@ def _gate(transaction, task_ref, call_ref, work: TaskWork) -> str:
         call_id=work.call_id,
         role_revision=work.role_revision,
     )
+    return gate, task, call
 
 
 def _mark_invalidated(transaction: firestore.Transaction, task_ref) -> None:
