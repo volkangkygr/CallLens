@@ -224,3 +224,7 @@ node_modules/
 .env
 .env.local
 .DS_Store
+
+# Firebase & Secrets
+*serviceAccount*.json
+serviceAccountKey.json
