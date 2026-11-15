@@ -1,0 +1,89 @@
+import logging
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+
+from api.deps import get_current_reviewer
+from schemas.auth import MeResponse
+from schemas.calls import CallResponse
+from services.audio_files import MSG_FILE, UploadRejected, copy_limited, inspect_audio
+from services.calls import (
+    MSG_AUDIO_MISSING,
+    MSG_CALL_MISSING,
+    AudioMissingError,
+    CallNotFoundError,
+    list_calls,
+    new_incoming_path,
+    open_call_audio,
+    parse_upload_fields,
+    prepare_upload,
+    store_upload,
+)
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api/calls", tags=["calls"])
+_UNAVAILABLE = "İşlem tamamlanamadı. Lütfen tekrar deneyin."
+
+
+@router.get("", response_model=list[CallResponse])
+async def get_calls(
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> list[CallResponse]:
+    try:
+        return list_calls(reviewer.companyId)
+    except Exception:
+        logger.error("errorCategory=call_list_failed")
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.post("", response_model=CallResponse, status_code=201)
+async def post_call(
+    reviewer: MeResponse = Depends(get_current_reviewer),
+    file: UploadFile | None = File(None),
+    callDate: str = Form(""),
+    representativeId: str = Form(""),
+    representativeName: str = Form(""),
+) -> CallResponse:
+    if file is None or not file.filename:
+        raise HTTPException(status_code=422, detail=MSG_FILE)
+    temp_path: Path | None = None
+    try:
+        parsed = parse_upload_fields(
+            reviewer.companyId,
+            reviewer.uid,
+            callDate,
+            representativeId,
+            representativeName,
+            file.filename,
+        )
+        temp_path = new_incoming_path()
+        copy_limited(file.file, temp_path)
+        inspect_audio(temp_path, parsed.extension)
+        prepared = prepare_upload(parsed)
+        return store_upload(prepared, temp_path)
+    except UploadRejected as error:
+        raise HTTPException(status_code=422, detail=error.detail) from None
+    except Exception:
+        logger.error("errorCategory=call_create_failed")
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+@router.get("/{call_id}/audio")
+async def get_call_audio(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> FileResponse:
+    try:
+        path, media_type = open_call_audio(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except AudioMissingError:
+        raise HTTPException(status_code=404, detail=MSG_AUDIO_MISSING) from None
+    except Exception:
+        logger.error("errorCategory=audio_read_failed")
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+    return FileResponse(path, media_type=media_type, filename=path.name)

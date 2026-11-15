@@ -4,8 +4,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.auth import router as auth_router
+from api.calls import router as calls_router
 from api.health import router as health_router
 from api.questions import router as questions_router
+from api.representatives import router as representatives_router
 from core.config import ensure_audio_dir
 from core.firebase import init_firebase_for_startup
 
@@ -27,3 +29,5 @@ app.add_middleware(
 app.include_router(health_router)
 app.include_router(auth_router)
 app.include_router(questions_router)
+app.include_router(representatives_router)
+app.include_router(calls_router)

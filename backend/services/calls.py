@@ -1,0 +1,202 @@
+import os
+from datetime import date
+from pathlib import Path
+from typing import NamedTuple
+from uuid import uuid4
+
+from core.config import AUDIO_DIR
+from repositories.calls import (
+    RepresentativeNameRequired,
+    allocate_call_id,
+    commit_accepted_call,
+    get_call_record,
+    list_call_records,
+)
+from repositories.questions import list_question_records
+from repositories.representatives import (
+    get_representative_record,
+    list_representative_records,
+)
+from schemas.calls import CallResponse, RepresentativeResponse
+from services.audio_files import (
+    UploadRejected,
+    absolute_audio_path,
+    extension_from_filename,
+    inspect_audio,
+    relative_audio_path,
+    resolve_stored_audio,
+)
+
+MSG_DATE = "Çağrı tarihi gerekli."
+MSG_DATE_INVALID = "Geçerli bir çağrı tarihi girin."
+MSG_REPRESENTATIVE = "Temsilci seçin veya yeni temsilci kimliği ve adı girin."
+MSG_NAME = "Yeni temsilci için ad gerekli."
+MSG_NO_QUESTIONS = "Yükleme için şirkette en az bir değerlendirme sorusu olmalıdır."
+MSG_CALL_MISSING = "Çağrı bulunamadı."
+MSG_AUDIO_MISSING = "Ses dosyası bulunamadı."
+
+
+class CallNotFoundError(Exception):
+    def __init__(self) -> None:
+        super().__init__(MSG_CALL_MISSING)
+
+
+class AudioMissingError(Exception):
+    def __init__(self) -> None:
+        super().__init__(MSG_AUDIO_MISSING)
+
+
+class ParsedUpload(NamedTuple):
+    company_id: str
+    uid: str
+    call_date: str
+    representative_id: str
+    representative_name: str
+    extension: str
+
+
+class PreparedUpload(NamedTuple):
+    company_id: str
+    uid: str
+    call_date: str
+    representative_id: str
+    representative_name: str
+    extension: str
+    questions: list[dict[str, str | int]]
+
+
+def list_representatives(company_id: str) -> list[RepresentativeResponse]:
+    return [
+        RepresentativeResponse.model_validate(item)
+        for item in list_representative_records(company_id)
+    ]
+
+
+def list_calls(company_id: str) -> list[CallResponse]:
+    names = {
+        item.representativeId: item.name for item in list_representatives(company_id)
+    }
+    calls: list[CallResponse] = []
+    for item in list_call_records(company_id):
+        representative_id = item["representativeId"]
+        if not isinstance(representative_id, str):
+            continue
+        calls.append(
+            CallResponse.model_validate(
+                {
+                    **item,
+                    "representativeName": names.get(representative_id, representative_id),
+                }
+            )
+        )
+    return calls
+
+
+def parse_upload_fields(
+    company_id: str,
+    uid: str,
+    call_date_raw: str,
+    representative_id_raw: str,
+    representative_name_raw: str,
+    filename: str | None,
+) -> ParsedUpload:
+    return ParsedUpload(
+        company_id,
+        uid,
+        _parse_call_date(call_date_raw),
+        _clean_representative_id(representative_id_raw),
+        representative_name_raw.strip(),
+        extension_from_filename(filename),
+    )
+
+
+def prepare_upload(parsed: ParsedUpload) -> PreparedUpload:
+    questions = list_question_records(parsed.company_id)
+    if not questions:
+        raise UploadRejected(MSG_NO_QUESTIONS)
+    existing = get_representative_record(parsed.company_id, parsed.representative_id)
+    if existing is None and not parsed.representative_name:
+        raise UploadRejected(MSG_NAME)
+    return PreparedUpload(
+        parsed.company_id,
+        parsed.uid,
+        parsed.call_date,
+        parsed.representative_id,
+        parsed.representative_name,
+        parsed.extension,
+        questions,
+    )
+
+
+def store_upload(prepared: PreparedUpload, temp_path: Path) -> CallResponse:
+    inspect_audio(temp_path, prepared.extension)
+    call_id = allocate_call_id(prepared.company_id)
+    final_path = absolute_audio_path(prepared.company_id, call_id, prepared.extension)
+    final_path.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(temp_path, final_path)
+    audio_path = relative_audio_path(prepared.company_id, call_id, prepared.extension)
+    try:
+        saved = commit_accepted_call(
+            prepared.company_id,
+            prepared.uid,
+            call_id,
+            prepared.call_date,
+            prepared.representative_id,
+            prepared.representative_name,
+            audio_path,
+            prepared.questions,
+        )
+    except RepresentativeNameRequired:
+        final_path.unlink(missing_ok=True)
+        raise UploadRejected(MSG_NAME) from None
+    except UploadRejected:
+        final_path.unlink(missing_ok=True)
+        raise
+    except Exception:
+        final_path.unlink(missing_ok=True)
+        raise
+    return CallResponse.model_validate(saved)
+
+
+def open_call_audio(company_id: str, call_id: str) -> tuple[Path, str]:
+    record = get_call_record(company_id, call_id)
+    if record is None:
+        raise CallNotFoundError
+    try:
+        path = resolve_stored_audio(company_id, call_id, record["audioPath"])
+    except (FileNotFoundError, UploadRejected):
+        raise AudioMissingError from None
+    if not path.is_file():
+        raise AudioMissingError
+    media_type = "audio/mpeg" if path.suffix == ".mp3" else "audio/wav"
+    return path, media_type
+
+
+def new_incoming_path() -> Path:
+    folder = AUDIO_DIR / "_incoming"
+    folder.mkdir(parents=True, exist_ok=True)
+    return folder / f"{uuid4().hex}.part"
+
+
+def _parse_call_date(value: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise UploadRejected(MSG_DATE)
+    try:
+        parsed = date.fromisoformat(cleaned)
+    except ValueError:
+        raise UploadRejected(MSG_DATE_INVALID) from None
+    return parsed.isoformat()
+
+
+def _clean_representative_id(value: str) -> str:
+    cleaned = value.strip()
+    if (
+        not cleaned
+        or len(cleaned) > 128
+        or "/" in cleaned
+        or "\\" in cleaned
+        or cleaned in {".", ".."}
+    ):
+        raise UploadRejected(MSG_REPRESENTATIVE)
+    return cleaned

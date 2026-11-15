@@ -111,3 +111,7 @@ Ek kurallar:
 - Yeni korumalı uç, şirket çözümünü atlayan bir kestirme içermez.
 - Puan formülü servis katmanında tek yerde durur. Arayüz puanı yeniden hesaplamaz; backend’in döndürdüğü güncel puanı ve `Henüz yok` durumunu gösterir.
 - Test verisi, kullanım şartı izin veren kayıtlardan gelir (NFR-19). Okul prototipi üretim sertifikası veya KVKK uyumluluğu iddia etmez (NFR-20).
+
+## 11. Git commit
+- Commit mesajına `Co-authored-by`, `cursoragent` veya başka bir araç imzası eklenmez.
+- Yazar ve committer yalnızca istenen kişidir. Mesajda ikinci bir yazar satırı bulunmaz.

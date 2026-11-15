@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 15 Kasım 2026
-**Aktif faz:** Faz 2 — Yükleme ve yerel ses
+**Aktif faz:** Faz 3 — İş kuyruğu ve konuşma işleme
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -16,6 +16,11 @@
 - [x] `GET /api/auth/me` token’ı doğrular ve şirket kaydını `companies/{companyId}/reviewers/{uid}` üzerinden çözer. Token yoksa veya bozuksa 401 döner.
 - [x] Soru uçları `get_current_reviewer` kullanır. `companyId` istekten okunmaz. `GET/POST/PUT /api/questions` şirket sorularını listeler, `S-001` sırasıyla ekler ve yeni sürümü `versions/{versionNo}` altına yazar. Boş metin Türkçe 422 döner. Silme ucu yoktur.
 - [x] Giriş yapılmış ekranlarda Türkçe menü: Çağrılar, Sorular, Performans, Çıkış Yap ve aktif şirket adı. Sorular ekranı rehber metni, Kaydet, İptal ve `S-001 / v1` biçimini gösterir.
+- [x] `POST /api/calls` tek MP3/WAV dosyasını doğrular: en fazla 50 MB, en fazla 10 dakika, okunabilir başlık. AAC, bozuk dosya, eksik tarih ve eksik temsilci Türkçe `422` döner; çağrı, ses, anlık kopya ve görev yazılmaz.
+- [x] Şirkette güncel soru yoksa yükleme kabul edilmez. Temsilci kimliği yalnızca oturumdaki şirkette çözülür; varsa mevcut kayıt kullanılır, yoksa girilen adla açılır.
+- [x] Kabul, sesi `backend/storage/audio/{companyId}/{callId}.{ext}` yoluna yazar; çağrıyı `Pending` ve `roleRevision: 1` ile, soru anlık kopyasını ve `processingTasks` içinde `Pending` görevi kaydeder. Yanıt değerlendirme bitmeden döner.
+- [x] `GET /api/calls` şirket çağrılarını listeler. `GET /api/calls/{callId}/audio` yalnızca o şirketin çağrısını yetkili akıtır; başka şirket `404` alır.
+- [x] Çağrılar ekranı durum rozetlerini ve puan yoksa `Henüz yok` gösterir. Çağrı Yükle formu sınırları, mevcut veya yeni temsilciyi, çağrı tarihini ve dosyayı alır.
 
 ## Sıradaki adım
-1. Faz 2: tek dosyalık MP3/WAV yükleme, süre ve boyut doğrulaması, yerel ses kaydı ve soru anlık kopyası.
+1. Faz 3: uygulama genelinde tek aktif işlem, `faster-whisper` ve `pyannote` ile konuşma işleme, iki konuşmacı kontrolü ve kaldığı adımdan yeniden deneme.

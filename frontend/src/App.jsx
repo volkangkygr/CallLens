@@ -17,6 +17,7 @@ import AppShell from "./components/AppShell";
 import CallsPage from "./pages/CallsPage";
 import PerformancePage from "./pages/PerformancePage";
 import QuestionsPage from "./pages/QuestionsPage";
+import UploadCallPage from "./pages/UploadCallPage";
 
 function signInMessage(code) {
   if (code === "auth/invalid-email") {
@@ -109,6 +110,7 @@ export default function App() {
             }
           >
             <Route path="/calls" element={<CallsPage />} />
+            <Route path="/calls/upload" element={<UploadCallPage />} />
             <Route path="/questions" element={<QuestionsPage />} />
             <Route path="/performance" element={<PerformancePage />} />
             <Route path="*" element={<Navigate to="/calls" replace />} />

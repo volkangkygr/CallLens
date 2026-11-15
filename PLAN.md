@@ -15,12 +15,12 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Ortak yerleşim. Türkçe gezinme: Çağrılar, Sorular, Performans, Çıkış Yap. Sorular sayfası SC-01’i karşılar.
 
 ## Faz 2: Yükleme ve yerel ses (UC-04 adım 1–4, SC-07)
-- [ ] Doğrulama: tek dosya, MP3 veya WAV, süre en fazla 10 dakika, boyut en fazla 50 MB, okunabilir dosya. Red Türkçedir. Reddedilen yüklemede çağrı, anlık kopya ve görev oluşmaz.
-- [ ] Şirkette güncel soru yoksa yükleme kabul edilmez (UC-04 PRE-2).
-- [ ] `representativeId` şirket içinde çözülür. Kimlik varsa mevcut temsilci kullanılır. Yoksa girilen kimlik ve ad ile yeni kayıt açılır.
-- [ ] Kabul, çağrı kaydını `Pending`, sesi `backend/storage/audio/{companyId}/{callId}.{ext}` ve `questionSnapshot` belgelerini yazar; ardından `processingTasks` kaydı açar. Yanıt, değerlendirme bitmeden döner.
-- [ ] `GET /calls/{callId}/audio` yalnızca çağrının şirketi token’daki şirketse akıtır.
-- [ ] Çağrı listesi ve yükleme formu. Rozetler `.cursorrules` içindeki durum eşlemesini kullanır.
+- [x] Doğrulama: tek dosya, MP3 veya WAV, süre en fazla 10 dakika, boyut en fazla 50 MB, okunabilir dosya. Red Türkçedir. Reddedilen yüklemede çağrı, anlık kopya ve görev oluşmaz.
+- [x] Şirkette güncel soru yoksa yükleme kabul edilmez (UC-04 PRE-2).
+- [x] `representativeId` şirket içinde çözülür. Kimlik varsa mevcut temsilci kullanılır. Yoksa girilen kimlik ve ad ile yeni kayıt açılır.
+- [x] Kabul, çağrı kaydını `Pending`, sesi `backend/storage/audio/{companyId}/{callId}.{ext}` ve `questionSnapshot` belgelerini yazar; ardından `processingTasks` kaydı açar. Yanıt, değerlendirme bitmeden döner.
+- [x] `GET /calls/{callId}/audio` yalnızca çağrının şirketi token’daki şirketse akıtır.
+- [x] Çağrı listesi ve yükleme formu. Rozetler `.cursorrules` içindeki durum eşlemesini kullanır.
 
 ## Faz 3: İş kuyruğu ve konuşma işleme (UC-04 adım 5–6, FR-06)
 - [ ] Firestore transaction ile uygulama genelinde tek `Active` görev. İkinci çağrı `Pending` kalır. İşçi yeniden başlayınca yarım görevi aynı kilit kuralıyla sürdürür.

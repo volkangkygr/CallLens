@@ -1,5 +1,12 @@
 const apiBase = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
 
+function errorFromPayload(payload) {
+  const detail = payload.detail;
+  return typeof detail === "string"
+    ? detail
+    : "İşlem tamamlanamadı. Lütfen tekrar deneyin.";
+}
+
 export async function apiRequest(path, { token, method = "GET", body } = {}) {
   const headers = { Authorization: `Bearer ${token}` };
   if (body !== undefined) {
@@ -12,12 +19,22 @@ export async function apiRequest(path, { token, method = "GET", body } = {}) {
   });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const detail = payload.detail;
-    const message =
-      typeof detail === "string"
-        ? detail
-        : "İşlem tamamlanamadı. Lütfen tekrar deneyin.";
-    const error = new Error(message);
+    const error = new Error(errorFromPayload(payload));
+    error.status = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+export async function apiUpload(path, { token, formData }) {
+  const response = await fetch(`${apiBase}${path}`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: formData,
+  });
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(errorFromPayload(payload));
     error.status = response.status;
     throw error;
   }
