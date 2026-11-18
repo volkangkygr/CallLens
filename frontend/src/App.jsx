@@ -18,6 +18,7 @@ import CallDetailPage from "./pages/CallDetailPage";
 import CallsPage from "./pages/CallsPage";
 import PerformancePage from "./pages/PerformancePage";
 import QuestionsPage from "./pages/QuestionsPage";
+import RepresentativesPage from "./pages/RepresentativesPage";
 import UploadCallPage from "./pages/UploadCallPage";
 
 function signInMessage(code) {
@@ -114,6 +115,7 @@ export default function App() {
             <Route path="/calls/upload" element={<UploadCallPage />} />
             <Route path="/calls/:callId" element={<CallDetailPage />} />
             <Route path="/questions" element={<QuestionsPage />} />
+            <Route path="/representatives" element={<RepresentativesPage />} />
             <Route path="/performance" element={<PerformancePage />} />
             <Route path="*" element={<Navigate to="/calls" replace />} />
           </Route>

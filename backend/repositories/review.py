@@ -12,7 +12,10 @@ from services.review_rules import (
     apply_item_decision,
     deletion_call_update,
     evaluation_task_body,
+    manually_overridden,
     normalize_role_assignments,
+    override_flag_update,
+    revert_item_decisions,
     role_call_update,
     role_change_allowed,
 )
@@ -46,9 +49,14 @@ def load_call_detail(company_id: str, call_id: str) -> dict | None:
     message = _optional_text(call.get("errorMessage"))
     evaluation = _load_evaluation(call_ref, revision)
     notes = _load_notes(database, company_id, call_ref)
+    stored_name = call.get("representativeName")
+    overridden = call.get("isManuallyOverridden")
+    if not isinstance(overridden, bool):
+        overridden = manually_overridden(evaluation["items"])
     return {
         "callId": call_id,
         "representativeId": representative_id,
+        "representativeName": stored_name.strip() if isinstance(stored_name, str) and stored_name.strip() else None,
         "callDate": call_date,
         "processingStatus": status,
         "processingStage": stage,
@@ -58,6 +66,11 @@ def load_call_detail(company_id: str, call_id: str) -> dict | None:
         "evaluationStatus": _evaluation_status(call.get("evaluationStatus")),
         "currentScore": _score(call.get("currentScore")),
         "originalScore": evaluation["originalScore"],
+        "aiScore": evaluation["originalScore"],
+        "finalScore": _score(call.get("currentScore")),
+        "isManuallyOverridden": overridden,
+        "lastOverriddenBy": call.get("lastOverriddenBy") if isinstance(call.get("lastOverriddenBy"), str) else None,
+        "lastOverriddenAt": _iso(call.get("lastOverriddenAt")),
         "segments": _load_segments(call_ref),
         "questions": _load_questions(call_ref),
         "items": evaluation["items"],
@@ -72,6 +85,7 @@ def save_item_decision(
     question_id: str,
     decision: str,
     uid: str,
+    override_reason: str | None = None,
 ) -> None:
     database = get_firestore()
     call_ref = _call_ref(database, company_id, call_id)
@@ -121,20 +135,120 @@ def save_item_decision(
                 "reviewerDecision": patch["reviewerDecision"],
                 "decidedBy": patch["decidedBy"],
                 "decidedAt": patch["decidedAt"],
+                "overrideReason": override_reason,
             },
         )
         score = current_score(scored)
         status = evaluation_status(scored)
+        decided_at = firestore.SERVER_TIMESTAMP
         transaction.update(
             evaluation_ref,
             {"currentScore": score, "status": status},
         )
         transaction.update(
             call_ref,
-            {"currentScore": score, "evaluationStatus": status},
+            {
+                "currentScore": score,
+                "evaluationStatus": status,
+                **override_flag_update(True, uid, decided_at),
+            },
         )
 
     _save(transaction)
+
+
+def revert_evaluation_decisions(
+    company_id: str,
+    call_id: str,
+    question_id: str | None,
+) -> None:
+    database = get_firestore()
+    call_ref = _call_ref(database, company_id, call_id)
+    transaction = database.transaction()
+
+    @firestore.transactional
+    def _revert(transaction: firestore.Transaction) -> None:
+        call = _readable_call(transaction, call_ref, company_id)
+        revision = call.get("roleRevision")
+        if not isinstance(revision, int):
+            raise ReviewStoreError("no_evaluation")
+        evaluation_ref = call_ref.collection("evaluations").document(evaluation_id_for(revision))
+        evaluation = evaluation_ref.get(transaction=transaction)
+        if not evaluation.exists:
+            raise ReviewStoreError("no_evaluation")
+        stored = evaluation.to_dict() or {}
+        if stored.get("roleRevision") != revision:
+            raise ReviewStoreError("no_evaluation")
+        questions = _question_ids(transaction, call_ref)
+        items = list(evaluation_ref.collection("items").get(transaction=transaction))
+        by_id: dict[str, dict] = {}
+        refs = {}
+        for item in items:
+            data = item.to_dict() or {}
+            item_id = data.get("questionId")
+            if not isinstance(item_id, str) or not item_id:
+                item_id = item.id
+            by_id[item_id] = data
+            refs[item_id] = item.reference
+        if question_id is not None and question_id not in by_id:
+            raise ReviewStoreError("stale")
+        working = [
+            {
+                "questionId": item_id,
+                "aiAnswer": data.get("aiAnswer") if isinstance(data.get("aiAnswer"), str) else "",
+                "reviewerDecision": _decision(data.get("reviewerDecision")),
+                "uncertaintyFlag": data.get("uncertaintyFlag") is True,
+            }
+            for item_id, data in by_id.items()
+        ]
+        reverted = revert_item_decisions(working, question_id)
+        clear_ids = [item["questionId"] for item in reverted if item.get("reviewerDecision") is None]
+        if question_id is not None:
+            clear_ids = [question_id]
+        for item_id in clear_ids:
+            transaction.update(
+                refs[item_id],
+                {
+                    "reviewerDecision": None,
+                    "decidedBy": None,
+                    "decidedAt": None,
+                    "overrideReason": None,
+                },
+            )
+        scored: list[ScoredItem] = []
+        reverted_by_id = {item["questionId"]: item for item in reverted}
+        for item_id in _ordered_ids(questions, by_id):
+            data = by_id.get(item_id)
+            if data is None:
+                scored.append(ScoredItem("Unresolved", None, True))
+                continue
+            current = reverted_by_id.get(item_id, data)
+            ai_answer = current.get("aiAnswer")
+            if not isinstance(ai_answer, str):
+                ai_answer = ""
+            scored.append(
+                ScoredItem(
+                    ai_answer,
+                    _decision(current.get("reviewerDecision")),
+                    current.get("uncertaintyFlag") is True,
+                )
+            )
+        score = current_score(scored)
+        status = evaluation_status(scored)
+        still_overridden = manually_overridden(reverted)
+        previous_by = call.get("lastOverriddenBy") if isinstance(call.get("lastOverriddenBy"), str) else None
+        previous_at = call.get("lastOverriddenAt")
+        if still_overridden:
+            flags = override_flag_update(True, previous_by, previous_at)
+        else:
+            flags = override_flag_update(False, None, None)
+        transaction.update(evaluation_ref, {"currentScore": score, "status": status})
+        transaction.update(
+            call_ref,
+            {"currentScore": score, "evaluationStatus": status, **flags},
+        )
+
+    _revert(transaction)
 
 
 def commit_role_change(
@@ -355,6 +469,7 @@ def _load_evaluation(call_ref, revision: int) -> dict:
                 "reviewerDecision": _decision(item.get("reviewerDecision")),
                 "decidedBy": item.get("decidedBy") if isinstance(item.get("decidedBy"), str) else None,
                 "decidedAt": _iso(item.get("decidedAt")),
+                "overrideReason": item.get("overrideReason") if isinstance(item.get("overrideReason"), str) and item.get("overrideReason").strip() else None,
             }
         )
     items.sort(key=lambda item: item["questionId"])

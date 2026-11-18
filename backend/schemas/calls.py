@@ -16,3 +16,7 @@ class CallResponse(BaseModel):
     errorMessage: str | None = None
     evaluationStatus: str | None = None
     currentScore: float | None = None
+    originalScore: float | None = None
+    aiScore: float | None = None
+    finalScore: float | None = None
+    isManuallyOverridden: bool = False

@@ -73,7 +73,9 @@ export default function CallDetailPage() {
   const [audioUrl, setAudioUrl] = useState("");
   const [audioError, setAudioError] = useState("");
   const [drafts, setDrafts] = useState({});
+  const [reasons, setReasons] = useState({});
   const [savingId, setSavingId] = useState("");
+  const [revertingId, setRevertingId] = useState("");
   const [roleChoices, setRoleChoices] = useState({});
   const [roleError, setRoleError] = useState("");
   const [roleDialog, setRoleDialog] = useState(false);
@@ -196,10 +198,18 @@ export default function CallDetailPage() {
       const detail = await apiRequest(`/api/calls/${callId}/items/${questionId}`, {
         token,
         method: "PUT",
-        body: { reviewerDecision: decision },
+        body: {
+          reviewerDecision: decision,
+          overrideReason: reasons[questionId] || "",
+        },
       });
       setCall(detail);
       setDrafts((current) => {
+        const next = { ...current };
+        delete next[questionId];
+        return next;
+      });
+      setReasons((current) => {
         const next = { ...current };
         delete next[questionId];
         return next;
@@ -208,6 +218,24 @@ export default function CallDetailPage() {
       setPageError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
     } finally {
       setSavingId("");
+    }
+  }
+
+  async function revertToAi(questionId) {
+    setRevertingId(questionId || "all");
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      const detail = await apiRequest(`/api/calls/${callId}/evaluation/revert`, {
+        token,
+        method: "POST",
+        body: questionId ? { questionId } : {},
+      });
+      setCall(detail);
+    } catch (error) {
+      setPageError(error.message || "İşlem tamamlanamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setRevertingId("");
     }
   }
 
@@ -340,15 +368,26 @@ export default function CallDetailPage() {
           <p className="mt-1 text-sm text-slate-600">
             {call.representativeName} · {call.representativeId} · {formatCallDate(call.callDate)}
           </p>
-          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <div className="mt-3 flex flex-wrap items-center gap-3">
             {badge ? (
               <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${badge.className}`}>
                 {badge.label}
               </span>
             ) : null}
-            <p className="text-sm text-slate-800">Güncel puan: {scoreLabel(call.currentScore)}</p>
+            {call.isManuallyOverridden ? (
+              <span className="inline-flex rounded-full bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-950">
+                Manuel Düzenlendi
+              </span>
+            ) : null}
+          </div>
+          <div className="mt-3 flex flex-wrap gap-4 rounded-md border border-slate-200 bg-white px-3 py-2">
+            <p className="text-sm text-slate-800">
+              Güncel Puan: {scoreLabel(call.currentScore)}
+            </p>
             {call.hasEvaluation ? (
-              <p className="text-sm text-slate-600">Özgün puan: {scoreLabel(call.originalScore)}</p>
+              <p className="text-sm text-slate-600">
+                Özgün AI Puanı: {scoreLabel(call.originalScore)}
+              </p>
             ) : null}
           </div>
           {call.errorMessage ? (
@@ -373,6 +412,16 @@ export default function CallDetailPage() {
           >
             Çağrıyı sil
           </button>
+          {call.hasEvaluation && call.isManuallyOverridden ? (
+            <button
+              type="button"
+              className="rounded-md border border-violet-300 px-3 py-2 text-sm font-medium text-violet-950 disabled:opacity-60"
+              onClick={() => revertToAi()}
+              disabled={revertingId === "all"}
+            >
+              {revertingId === "all" ? "Dönülüyor" : "AI Kararına Geri Dön"}
+            </button>
+          ) : null}
         </div>
       </div>
 
@@ -428,8 +477,20 @@ export default function CallDetailPage() {
               const draft = drafts[item.questionId];
               const dirty = draft === "Yes" || draft === "No";
               const selected = dirty ? draft : item.reviewerDecision;
+              const changed =
+                (item.reviewerDecision && item.reviewerDecision !== item.aiAnswer) ||
+                Boolean(item.overrideReason);
+              const reasonValue =
+                reasons[item.questionId] !== undefined
+                  ? reasons[item.questionId]
+                  : item.overrideReason || "";
               return (
-                <li key={item.questionId} className="rounded-md border border-slate-200 p-3">
+                <li
+                  key={item.questionId}
+                  className={`rounded-md border p-3 ${
+                    changed ? "border-violet-400 bg-violet-50" : "border-slate-200"
+                  }`}
+                >
                   <p className="text-sm font-medium text-slate-900">
                     {item.questionId} / v{item.questionVersion}
                   </p>
@@ -440,6 +501,9 @@ export default function CallDetailPage() {
                   <p className="mt-1 text-sm text-slate-700">
                     Değerlendirici kararı: {item.reviewerDecision ? ANSWER_LABELS[item.reviewerDecision] : "Yok"}
                   </p>
+                  {item.overrideReason ? (
+                    <p className="mt-1 text-sm text-violet-950">Düzeltme gerekçesi: {item.overrideReason}</p>
+                  ) : null}
                   {item.reviewReason ? (
                     <p
                       className={`mt-2 text-sm ${
@@ -489,8 +553,24 @@ export default function CallDetailPage() {
                   </fieldset>
                   {dirty && draft !== item.reviewerDecision ? (
                     <div className="mt-3">
+                      <label className="block text-sm font-medium text-slate-800" htmlFor={`reason-${item.questionId}`}>
+                        Düzeltme gerekçesi
+                      </label>
+                      <textarea
+                        id={`reason-${item.questionId}`}
+                        value={reasonValue}
+                        maxLength={300}
+                        onChange={(event) =>
+                          setReasons((current) => ({
+                            ...current,
+                            [item.questionId]: event.target.value,
+                          }))
+                        }
+                        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
+                        rows={2}
+                      />
                       <p className="text-xs text-slate-500">
-                        Seçim kaydedilmedi. Puan kayıtlı değerde kalır.
+                        Seçim kaydedilmedi. Puan kayıtlı değerde kalır. Gerekçe en fazla 300 karakterdir.
                       </p>
                       <div className="mt-2 flex gap-2">
                         <button
@@ -516,6 +596,16 @@ export default function CallDetailPage() {
                         </button>
                       </div>
                     </div>
+                  ) : null}
+                  {item.reviewerDecision || item.overrideReason ? (
+                    <button
+                      type="button"
+                      className="mt-3 rounded-md border border-violet-300 px-3 py-1.5 text-sm font-medium text-violet-950 disabled:opacity-60"
+                      onClick={() => revertToAi(item.questionId)}
+                      disabled={revertingId === item.questionId}
+                    >
+                      {revertingId === item.questionId ? "Dönülüyor" : "AI Kararına Geri Dön"}
+                    </button>
                   ) : null}
                 </li>
               );

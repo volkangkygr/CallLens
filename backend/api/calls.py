@@ -7,7 +7,7 @@ from fastapi.responses import FileResponse
 from api.deps import get_current_reviewer
 from schemas.auth import MeResponse
 from schemas.calls import CallResponse
-from schemas.review import CallDetailResponse, DecisionWrite, NoteWrite, RolesWrite
+from schemas.review import CallDetailResponse, DecisionWrite, NoteWrite, RevertWrite, RolesWrite
 from services.audio_files import MSG_FILE, UploadRejected, copy_limited, inspect_audio
 from services.calls import (
     MSG_AUDIO_MISSING,
@@ -29,6 +29,7 @@ from services.review import (
     ReviewRejected,
     delete_call,
     get_call_detail,
+    revert_evaluation,
     save_decision,
     save_note,
     save_roles,
@@ -157,6 +158,26 @@ async def put_item_decision(
         raise HTTPException(status_code=error.status_code, detail=error.detail) from None
     except Exception:
         logger.error("callId=%s errorCategory=decision_save_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.post("/{call_id}/evaluation/revert", response_model=CallDetailResponse)
+async def post_revert(
+    call_id: str,
+    body: RevertWrite | None = None,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallDetailResponse:
+    question_id = None
+    if body is not None and isinstance(body.questionId, str) and body.questionId.strip():
+        question_id = body.questionId.strip()
+    try:
+        return revert_evaluation(reviewer.companyId, call_id, question_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except ReviewRejected as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=evaluation_revert_failed", call_id)
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
 
 

@@ -10,10 +10,7 @@ export default function UploadCallPage() {
   const [pageError, setPageError] = useState("");
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
-  const [mode, setMode] = useState("existing");
   const [representativeId, setRepresentativeId] = useState("");
-  const [newId, setNewId] = useState("");
-  const [newName, setNewName] = useState("");
   const [callDate, setCallDate] = useState("");
   const [file, setFile] = useState(null);
 
@@ -21,15 +18,13 @@ export default function UploadCallPage() {
     let active = true;
     async function load() {
       const token = await user.getIdToken();
-      const items = await apiRequest("/api/representatives", { token });
+      const items = await apiRequest("/api/representatives?active_only=true", { token });
       if (!active) {
         return;
       }
       setRepresentatives(items);
       setPageError("");
-      if (items.length === 0) {
-        setMode("new");
-      } else {
+      if (items.length > 0) {
         setRepresentativeId(items[0].representativeId);
       }
     }
@@ -52,6 +47,10 @@ export default function UploadCallPage() {
   async function handleSubmit(event) {
     event.preventDefault();
     setFormError("");
+    if (!representativeId) {
+      setFormError("Aktif bir temsilci seçin.");
+      return;
+    }
     if (!callDate) {
       setFormError("Çağrı tarihi gerekli.");
       return;
@@ -60,23 +59,12 @@ export default function UploadCallPage() {
       setFormError("Bir ses dosyası seçin.");
       return;
     }
-    const selectedId = mode === "existing" ? representativeId : newId.trim();
-    const selectedName = mode === "new" ? newName.trim() : "";
-    if (!selectedId) {
-      setFormError("Temsilci seçin veya yeni temsilci kimliği ve adı girin.");
-      return;
-    }
-    if (mode === "new" && !selectedName) {
-      setFormError("Yeni temsilci için ad gerekli.");
-      return;
-    }
     setSaving(true);
     try {
       const token = await user.getIdToken();
       const formData = new FormData();
       formData.append("callDate", callDate);
-      formData.append("representativeId", selectedId);
-      formData.append("representativeName", selectedName);
+      formData.append("representativeId", representativeId);
       formData.append("file", file);
       await apiUpload("/api/calls", { token, formData });
       navigate("/calls");
@@ -110,72 +98,28 @@ export default function UploadCallPage() {
 
       {!loading && !pageError ? (
         <form onSubmit={handleSubmit} className="mt-6 rounded-lg bg-white p-5 shadow-sm">
-          <fieldset>
-            <legend className="text-sm font-medium text-slate-800">Temsilci</legend>
-            <label className="mt-3 flex items-center gap-2 text-sm text-slate-800">
-              <input
-                type="radio"
-                name="representative-mode"
-                checked={mode === "existing"}
-                disabled={representatives.length === 0}
-                onChange={() => setMode("existing")}
-              />
-              Mevcut temsilci
-            </label>
-            {mode === "existing" ? (
-              <select
-                value={representativeId}
-                onChange={(event) => setRepresentativeId(event.target.value)}
-                className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2"
-                disabled={representatives.length === 0}
-              >
-                {representatives.length === 0 ? (
-                  <option value="">Kayıtlı temsilci yok</option>
-                ) : null}
-                {representatives.map((item) => (
-                  <option key={item.representativeId} value={item.representativeId}>
-                    {item.name} ({item.representativeId})
-                  </option>
-                ))}
-              </select>
-            ) : null}
-
-            <label className="mt-3 flex items-center gap-2 text-sm text-slate-800">
-              <input
-                type="radio"
-                name="representative-mode"
-                checked={mode === "new"}
-                onChange={() => setMode("new")}
-              />
-              Yeni temsilci
-            </label>
-            {mode === "new" ? (
-              <div className="mt-2 grid gap-3 sm:grid-cols-2">
-                <div>
-                  <label className="block text-sm font-medium text-slate-800" htmlFor="new-rep-id">
-                    Kimlik
-                  </label>
-                  <input
-                    id="new-rep-id"
-                    value={newId}
-                    onChange={(event) => setNewId(event.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
-                  />
-                </div>
-                <div>
-                  <label className="block text-sm font-medium text-slate-800" htmlFor="new-rep-name">
-                    Ad
-                  </label>
-                  <input
-                    id="new-rep-name"
-                    value={newName}
-                    onChange={(event) => setNewName(event.target.value)}
-                    className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
-                  />
-                </div>
-              </div>
-            ) : null}
-          </fieldset>
+          <label className="block text-sm font-medium text-slate-800" htmlFor="representative">
+            Temsilci
+          </label>
+          {representatives.length === 0 ? (
+            <p className="mt-2 text-sm text-slate-700">
+              Aktif temsilci yok. Yüklemeden önce Temsilciler sayfasından bir temsilci ekleyin.
+            </p>
+          ) : (
+            <select
+              id="representative"
+              required
+              value={representativeId}
+              onChange={(event) => setRepresentativeId(event.target.value)}
+              className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2"
+            >
+              {representatives.map((item) => (
+                <option key={item.representativeId} value={item.representativeId}>
+                  {item.fullName || item.name} ({item.representativeId})
+                </option>
+              ))}
+            </select>
+          )}
 
           <label className="mt-5 block text-sm font-medium text-slate-800" htmlFor="call-date">
             Çağrı tarihi
@@ -207,7 +151,7 @@ export default function UploadCallPage() {
 
           <button
             type="submit"
-            disabled={saving}
+            disabled={saving || representatives.length === 0}
             className="mt-6 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
           >
             Yükle

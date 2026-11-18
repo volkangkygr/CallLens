@@ -3,10 +3,52 @@ from uuid import uuid4
 from firebase_admin import firestore
 
 from core.firebase import get_firestore
+from repositories.evaluations import evaluation_id_for
+from repositories.representatives import representative_is_active, resolve_representative_name
 
 
 class RepresentativeNameRequired(Exception):
     pass
+
+
+class RepresentativeNotAssignable(Exception):
+    pass
+
+
+def call_list_overlay(
+    data: dict,
+    derived_original: float | None = None,
+    derived_overridden: bool | None = None,
+) -> dict:
+    representative_id = data.get("representativeId")
+    if not isinstance(representative_id, str) or not representative_id:
+        representative_id = ""
+    flag = data.get("isManuallyOverridden")
+    if not isinstance(flag, bool):
+        flag = bool(derived_overridden)
+    original = _number(data.get("originalScore"))
+    if original is None:
+        original = derived_original
+    current = _number(data.get("currentScore"))
+    return {
+        "representativeName": resolve_representative_name(
+            data.get("representativeName"),
+            None,
+            representative_id,
+        )
+        if isinstance(data.get("representativeName"), str) and data.get("representativeName").strip()
+        else None,
+        "isManuallyOverridden": flag,
+        "originalScore": original,
+        "aiScore": original,
+        "finalScore": current,
+    }
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
 
 
 def allocate_call_id(company_id: str) -> str:
@@ -54,24 +96,17 @@ def commit_accepted_call(
     @firestore.transactional
     def _commit(transaction: firestore.Transaction) -> str:
         rep_snapshot = rep_ref.get(transaction=transaction)
-        if rep_snapshot.exists:
-            stored = (rep_snapshot.to_dict() or {}).get("name")
-            resolved_name = stored.strip() if isinstance(stored, str) else ""
-            if not resolved_name:
-                resolved_name = representative_name or representative_id
-        else:
-            if not representative_name:
-                raise RepresentativeNameRequired
-            resolved_name = representative_name
-            transaction.set(
-                rep_ref,
-                {
-                    "representativeId": representative_id,
-                    "companyId": company_id,
-                    "name": resolved_name,
-                    "createdAt": firestore.SERVER_TIMESTAMP,
-                },
-            )
+        if not rep_snapshot.exists:
+            raise RepresentativeNotAssignable
+        rep_data = rep_snapshot.to_dict() or {}
+        if rep_data.get("companyId") not in (None, company_id):
+            raise RepresentativeNotAssignable
+        if not representative_is_active(rep_data):
+            raise RepresentativeNotAssignable
+        stored = rep_data.get("name")
+        resolved_name = stored.strip() if isinstance(stored, str) and stored.strip() else ""
+        if not resolved_name:
+            resolved_name = representative_id
         stamp = firestore.SERVER_TIMESTAMP
         transaction.set(
             call_ref,
@@ -79,6 +114,7 @@ def commit_accepted_call(
                 "callId": call_id,
                 "companyId": company_id,
                 "representativeId": representative_id,
+                "representativeName": resolved_name,
                 "callDate": call_date,
                 "audioPath": audio_path,
                 "processingStatus": "Pending",
@@ -136,6 +172,10 @@ def commit_accepted_call(
         "processingStatus": "Pending",
         "evaluationStatus": None,
         "currentScore": None,
+        "originalScore": None,
+        "aiScore": None,
+        "finalScore": None,
+        "isManuallyOverridden": False,
     }
 
 
@@ -168,16 +208,30 @@ def list_call_records(company_id: str) -> list[dict]:
             current_score = None
         else:
             current_score = float(score)
+        derived_original = None
+        derived_overridden = None
+        needs_original = _number(data.get("originalScore")) is None
+        needs_flag = not isinstance(data.get("isManuallyOverridden"), bool)
+        revision = data.get("roleRevision")
+        if status == "Completed" and isinstance(revision, int) and not isinstance(revision, bool):
+            if needs_original or needs_flag:
+                derived_original, derived_overridden = _evaluation_overlay(document.reference, revision)
+        overlay = call_list_overlay(data, derived_original, derived_overridden)
         items.append(
             {
                 "callId": call_id,
                 "representativeId": representative_id,
+                "representativeName": overlay["representativeName"],
                 "callDate": call_date,
                 "processingStatus": status,
                 "processingStage": stage if isinstance(stage, str) and stage else None,
                 "errorMessage": message if isinstance(message, str) and message else None,
                 "evaluationStatus": evaluation_status,
                 "currentScore": current_score,
+                "originalScore": overlay["originalScore"],
+                "aiScore": overlay["aiScore"],
+                "finalScore": current_score,
+                "isManuallyOverridden": overlay["isManuallyOverridden"],
             }
         )
 
@@ -191,6 +245,23 @@ def list_call_records(company_id: str) -> list[dict]:
 
     items.sort(key=sort_key, reverse=True)
     return items
+
+
+def _evaluation_overlay(call_ref, revision: int) -> tuple[float | None, bool]:
+    evaluation_ref = call_ref.collection("evaluations").document(evaluation_id_for(revision))
+    snapshot = evaluation_ref.get()
+    if not snapshot.exists:
+        return None, False
+    data = snapshot.to_dict() or {}
+    if data.get("roleRevision") != revision:
+        return None, False
+    overridden = False
+    for item in evaluation_ref.collection("items").stream():
+        decision = (item.to_dict() or {}).get("reviewerDecision")
+        if decision in {"Yes", "No"}:
+            overridden = True
+            break
+    return _number(data.get("originalScore")), overridden
 
 
 def get_call_record(company_id: str, call_id: str) -> dict[str, str] | None:

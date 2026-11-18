@@ -334,9 +334,11 @@ def requeue_failed_call(company_id: str, call_id: str) -> dict[str, str | None]:
         )
         representative_id = call.get("representativeId")
         call_date = call.get("callDate")
+        stored_name = call.get("representativeName")
         return {
             "callId": call_id,
             "representativeId": representative_id if isinstance(representative_id, str) else "",
+            "representativeName": stored_name.strip() if isinstance(stored_name, str) and stored_name.strip() else None,
             "callDate": call_date if isinstance(call_date, str) else "",
             "processingStatus": "Pending",
             "processingStage": stage_value,

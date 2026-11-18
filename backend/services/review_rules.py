@@ -63,9 +63,13 @@ def role_call_update(revision: int, roles: dict[str, str]) -> dict:
         "processingStatus": "Pending",
         "processingStage": "evaluation",
         "currentScore": None,
+        "originalScore": None,
         "evaluationStatus": None,
         "errorCategory": None,
         "errorMessage": None,
+        "isManuallyOverridden": False,
+        "lastOverriddenBy": None,
+        "lastOverriddenAt": None,
     }
 
 
@@ -92,6 +96,9 @@ def deletion_call_update() -> dict:
         "processingStatus": "Deleting",
         "currentScore": None,
         "evaluationStatus": None,
+        "isManuallyOverridden": False,
+        "lastOverriddenBy": None,
+        "lastOverriddenAt": None,
     }
 
 
@@ -102,3 +109,56 @@ def open_task_ids(tasks: list[dict]) -> list[str]:
         if task.get("state") in OPEN_TASK_STATES and isinstance(task_id, str) and task_id:
             ids.append(task_id)
     return ids
+
+
+class OverrideReasonTooLong(Exception):
+    pass
+
+
+def clean_override_reason(value: object) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise OverrideReasonTooLong
+    text = value.strip()
+    if not text:
+        return None
+    if len(text) > 300:
+        raise OverrideReasonTooLong
+    return text
+
+
+def clear_item_decision(item: dict) -> dict:
+    updated = dict(item)
+    updated["reviewerDecision"] = None
+    updated["decidedBy"] = None
+    updated["decidedAt"] = None
+    updated["overrideReason"] = None
+    return updated
+
+
+def revert_item_decisions(items: list[dict], question_id: str | None) -> list[dict]:
+    if question_id is None:
+        return [clear_item_decision(item) for item in items]
+    return [
+        clear_item_decision(item) if item.get("questionId") == question_id else dict(item)
+        for item in items
+    ]
+
+
+def manually_overridden(items: list[dict]) -> bool:
+    return any(item.get("reviewerDecision") in ANSWERED for item in items)
+
+
+def override_flag_update(overridden: bool, uid: str | None, decided_at: object) -> dict:
+    if not overridden:
+        return {
+            "isManuallyOverridden": False,
+            "lastOverriddenBy": None,
+            "lastOverriddenAt": None,
+        }
+    return {
+        "isManuallyOverridden": True,
+        "lastOverriddenBy": uid,
+        "lastOverriddenAt": decided_at,
+    }

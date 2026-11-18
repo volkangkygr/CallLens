@@ -33,6 +33,14 @@ export function scoreLabel(score) {
   });
 }
 
+export function scoreWithAi(call) {
+  const current = scoreLabel(call.currentScore);
+  if (!call.isManuallyOverridden || typeof call.originalScore !== "number") {
+    return current;
+  }
+  return `${current} (AI: ${scoreLabel(call.originalScore)})`;
+}
+
 function formatCallDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) {
@@ -191,6 +199,11 @@ export default function CallsPage() {
                           {badge.label}
                         </span>
                       ) : null}
+                      {call.isManuallyOverridden ? (
+                        <span className="mt-1 flex w-fit rounded-full bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-950">
+                          Manuel Düzenlendi
+                        </span>
+                      ) : null}
                       {call.processingStatus === "Pending" &&
                       call.processingStage === "evaluation" ? (
                         <span className="mt-1 block text-xs text-slate-500">Transkript hazır</span>
@@ -222,7 +235,7 @@ export default function CallsPage() {
                         </button>
                       ) : null}
                     </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-700">{scoreLabel(call.currentScore)}</td>
+                    <td className="whitespace-nowrap px-4 py-3 text-slate-700">{scoreWithAi(call)}</td>
                   </tr>
                 );
               })}

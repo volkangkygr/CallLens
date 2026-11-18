@@ -127,6 +127,10 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
                 "errorMessage": None,
                 "evaluationStatus": prepared.status,
                 "currentScore": prepared.current_score,
+                "originalScore": prepared.original_score,
+                "isManuallyOverridden": False,
+                "lastOverriddenBy": None,
+                "lastOverriddenAt": None,
             },
         )
         finished = datetime.now(timezone.utc)

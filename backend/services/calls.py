@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from core.config import AUDIO_DIR
 from repositories.calls import (
-    RepresentativeNameRequired,
+    RepresentativeNotAssignable,
     allocate_call_id,
     commit_accepted_call,
     get_call_record,
@@ -17,6 +17,8 @@ from repositories.questions import list_question_records
 from repositories.representatives import (
     get_representative_record,
     list_representative_records,
+    resolve_representative_name,
+    upload_representative_status,
 )
 from schemas.calls import CallResponse, RepresentativeResponse
 from services.audio_files import (
@@ -30,8 +32,8 @@ from services.audio_files import (
 
 MSG_DATE = "Çağrı tarihi gerekli."
 MSG_DATE_INVALID = "Geçerli bir çağrı tarihi girin."
-MSG_REPRESENTATIVE = "Temsilci seçin veya yeni temsilci kimliği ve adı girin."
-MSG_NAME = "Yeni temsilci için ad gerekli."
+MSG_REPRESENTATIVE = "Aktif bir temsilci seçin."
+MSG_NAME = "Aktif bir temsilci seçin."
 MSG_NO_QUESTIONS = "Yükleme için şirkette en az bir değerlendirme sorusu olmalıdır."
 MSG_CALL_MISSING = "Çağrı bulunamadı."
 MSG_AUDIO_MISSING = "Ses dosyası bulunamadı."
@@ -91,11 +93,18 @@ def list_calls(company_id: str) -> list[CallResponse]:
         representative_id = item["representativeId"]
         if not isinstance(representative_id, str):
             continue
+        stored_name = item.get("representativeName")
         calls.append(
             CallResponse.model_validate(
                 {
                     **item,
-                    "representativeName": names.get(representative_id, representative_id),
+                    "representativeName": resolve_representative_name(
+                        stored_name,
+                        names.get(representative_id),
+                        representative_id,
+                    ),
+                    "finalScore": item.get("currentScore"),
+                    "aiScore": item.get("originalScore"),
                 }
             )
         )
@@ -125,8 +134,8 @@ def prepare_upload(parsed: ParsedUpload) -> PreparedUpload:
     if not questions:
         raise UploadRejected(MSG_NO_QUESTIONS)
     existing = get_representative_record(parsed.company_id, parsed.representative_id)
-    if existing is None and not parsed.representative_name:
-        raise UploadRejected(MSG_NAME)
+    if upload_representative_status(existing) != "ok":
+        raise UploadRejected(MSG_REPRESENTATIVE)
     return PreparedUpload(
         parsed.company_id,
         parsed.uid,
@@ -156,9 +165,9 @@ def store_upload(prepared: PreparedUpload, temp_path: Path) -> CallResponse:
             audio_path,
             prepared.questions,
         )
-    except RepresentativeNameRequired:
+    except RepresentativeNotAssignable:
         final_path.unlink(missing_ok=True)
-        raise UploadRejected(MSG_NAME) from None
+        raise UploadRejected(MSG_REPRESENTATIVE) from None
     except UploadRejected:
         final_path.unlink(missing_ok=True)
         raise
@@ -185,11 +194,19 @@ def retry_failed_call(company_id: str, call_id: str) -> CallResponse:
     except Exception:
         existing = None
     if existing is None:
-        name = representative_id
+        record_name = None
     else:
-        stored = existing.get("name")
-        name = stored.strip() if isinstance(stored, str) and stored.strip() else representative_id
-    return CallResponse.model_validate({**saved, "representativeName": name})
+        record_name = existing.get("name")
+    return CallResponse.model_validate(
+        {
+            **saved,
+            "representativeName": resolve_representative_name(
+                saved.get("representativeName"),
+                record_name,
+                representative_id,
+            ),
+        }
+    )
 
 
 def open_call_audio(company_id: str, call_id: str) -> tuple[Path, str]:

@@ -6,6 +6,7 @@ from repositories.review import (
     load_call_detail,
     mark_call_deleting,
     purge_deleting_call,
+    revert_evaluation_decisions,
     save_item_decision,
 )
 from schemas.review import (
@@ -15,7 +16,10 @@ from schemas.review import (
     RolesWrite,
 )
 from services.calls import CallNotFoundError
+from services.review_rules import OverrideReasonTooLong, clean_override_reason
 
+MSG_REASON_LONG = "Düzeltme gerekçesi en fazla 300 karakter olabilir."
+MSG_NO_EVALUATION = "Değerlendirme bulunamadı."
 MSG_DECISION_STALE = "Bu değerlendirme kalemi güncel değil."
 MSG_ROLES = "Tam olarak bir müşteri ve bir temsilci rolü seçin."
 MSG_ROLES_STATE = "Bu çağrıda konuşmacı rolleri düzeltilemez."
@@ -53,13 +57,30 @@ def save_decision(
     uid: str,
 ) -> CallDetailResponse:
     try:
+        reason = clean_override_reason(body.overrideReason)
+    except OverrideReasonTooLong:
+        raise ReviewRejected(MSG_REASON_LONG, 422) from None
+    try:
         save_item_decision(
             company_id,
             call_id,
             question_id,
             body.reviewerDecision,
             uid,
+            reason,
         )
+    except ReviewStoreError as error:
+        _raise_store(error)
+    return get_call_detail(company_id, call_id)
+
+
+def revert_evaluation(
+    company_id: str,
+    call_id: str,
+    question_id: str | None,
+) -> CallDetailResponse:
+    try:
+        revert_evaluation_decisions(company_id, call_id, question_id)
     except ReviewStoreError as error:
         _raise_store(error)
     return get_call_detail(company_id, call_id)
@@ -113,6 +134,8 @@ def delete_call(company_id: str, call_id: str) -> None:
 def _raise_store(error: ReviewStoreError) -> None:
     if error.reason == "missing":
         raise CallNotFoundError from None
+    if error.reason == "no_evaluation":
+        raise ReviewRejected(MSG_NO_EVALUATION, 404) from None
     if error.reason == "stale":
         raise ReviewRejected(MSG_DECISION_STALE, 409) from None
     if error.reason == "roles":
@@ -124,11 +147,21 @@ def _raise_store(error: ReviewStoreError) -> None:
 
 def _response(company_id: str, detail: dict) -> CallDetailResponse:
     representative_id = detail["representativeId"]
-    name = representative_id
-    if isinstance(representative_id, str):
-        existing = get_representative_record(company_id, representative_id)
-        if existing is not None:
-            stored = existing.get("name")
-            if isinstance(stored, str) and stored.strip():
-                name = stored.strip()
-    return CallDetailResponse.model_validate({**detail, "representativeName": name})
+    stored = detail.get("representativeName")
+    name = stored.strip() if isinstance(stored, str) and stored.strip() else None
+    if name is None:
+        name = representative_id
+        if isinstance(representative_id, str):
+            existing = get_representative_record(company_id, representative_id)
+            if existing is not None:
+                record_name = existing.get("name")
+                if isinstance(record_name, str) and record_name.strip():
+                    name = record_name.strip()
+    return CallDetailResponse.model_validate(
+        {
+            **detail,
+            "representativeName": name,
+            "aiScore": detail.get("originalScore"),
+            "finalScore": detail.get("currentScore"),
+        }
+    )

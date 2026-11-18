@@ -35,6 +35,7 @@ class EvaluationItemResponse(BaseModel):
     reviewerDecision: Literal["Yes", "No"] | None = None
     decidedBy: str | None = None
     decidedAt: str | None = None
+    overrideReason: str | None = None
 
 
 class NoteResponse(BaseModel):
@@ -58,6 +59,11 @@ class CallDetailResponse(BaseModel):
     evaluationStatus: str | None = None
     currentScore: float | None = None
     originalScore: float | None = None
+    aiScore: float | None = None
+    finalScore: float | None = None
+    isManuallyOverridden: bool = False
+    lastOverriddenBy: str | None = None
+    lastOverriddenAt: str | None = None
     segments: list[SegmentResponse]
     questions: list[QuestionSnapshotResponse]
     items: list[EvaluationItemResponse]
@@ -67,6 +73,11 @@ class CallDetailResponse(BaseModel):
 
 class DecisionWrite(BaseModel):
     reviewerDecision: Literal["Yes", "No"]
+    overrideReason: str | None = None
+
+
+class RevertWrite(BaseModel):
+    questionId: str | None = None
 
 
 class SpeakerRoleWrite(BaseModel):
