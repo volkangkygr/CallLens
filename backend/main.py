@@ -1,4 +1,5 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -14,9 +15,12 @@ from core.config import ensure_audio_dir
 from core.firebase import init_firebase_for_startup
 from workers.loop import run_worker
 
+logger = logging.getLogger("uvicorn.error")
+
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    logger.info("stage=startup event=ready")
     ensure_audio_dir()
     init_firebase_for_startup()
     stop = asyncio.Event()

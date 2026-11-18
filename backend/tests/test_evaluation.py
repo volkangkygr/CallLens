@@ -1,12 +1,21 @@
 import unittest
+from unittest.mock import patch
 
+from repositories.tasks import TaskWork
 from schemas.evaluation import EvidenceQuote, ModelEvaluation, QuestionResult, SpeakerRoleAssignment
 from services.scoring import ScoredItem, current_score, evaluation_status, original_score
+from pydantic import ValidationError
+
+from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, Settings
+from services.evaluation import process_evaluation
 from workers.evaluation import (
     EvaluationRejected,
     assess_model_output,
+    build_prompt,
+    describe_failure,
     normalize_questions,
     normalize_segments,
+    request_model_evaluation,
 )
 
 
@@ -51,6 +60,38 @@ def item(question_id: str, answer: str, flagged: bool = False, reason: str = "")
         uncertaintyFlag=flagged,
         reviewReason=reason,
     )
+
+
+def _switch_models(failures: list[BaseException], seen: list[dict] | None = None):
+    questions = [QUESTIONS[0]]
+    payload = model([("S-001", "Yes")])
+    calls = seen if seen is not None else []
+
+    def generate_content(**kwargs):
+        calls.append(kwargs)
+        if len(calls) <= len(failures):
+            raise failures[len(calls) - 1]
+
+        class Response:
+            parsed = payload
+            text = None
+
+        return Response()
+
+    with (
+        patch("google.genai.Client") as client,
+        patch("workers.evaluation.settings") as settings,
+    ):
+        settings.gemini_timeout_seconds = 90
+        settings.gemini_api_key = ""
+        client.return_value.models.generate_content.side_effect = generate_content
+        result = request_model_evaluation(
+            SEGMENTS,
+            questions,
+            "secret-key",
+            "gemini-3.5-flash",
+        )
+    return result, calls
 
 
 def model(answers: list[tuple[str, str]], roles=None, flagged: set[str] | None = None) -> ModelEvaluation:
@@ -112,6 +153,12 @@ class ScoringTests(unittest.TestCase):
 
 
 class ModelOutputTests(unittest.TestCase):
+    def test_prompt_asks_for_one_short_explanation(self):
+        prompt = build_prompt(SEGMENTS, QUESTIONS)
+        self.assertIn("tek Türkçe cümle", prompt)
+        self.assertIn("en fazla 15 kelime", prompt)
+        self.assertIn("alıntıyı tekrar etmesin", prompt)
+
     def test_complete_yes_no_set_is_final(self):
         answers = [(f"S-00{index}", "Yes") for index in range(1, 5)]
         answers.append(("S-005", "No"))
@@ -204,6 +251,496 @@ class ModelOutputTests(unittest.TestCase):
         assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
         self.assertEqual(assessment.kind, "role_review")
         self.assertIsNone(assessment.evaluation)
+
+    def test_confirmed_role_map_completes_when_inference_is_unresolved(self):
+        confirmed = {"SPEAKER_00": "Customer", "SPEAKER_01": "Representative"}
+        answers = [(f"S-00{index}", "Yes") for index in range(1, 6)]
+        payload = model(
+            answers,
+            roles=[
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_00", role="Unresolved"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_01", role="Unresolved"),
+            ],
+        )
+        assessment = assess_model_output(payload, SEGMENTS, QUESTIONS, confirmed)
+        self.assertEqual(assessment.kind, "ready")
+        self.assertIsNotNone(assessment.evaluation)
+        self.assertEqual(assessment.evaluation.speaker_roles, confirmed)
+        prompt = build_prompt(SEGMENTS, QUESTIONS, confirmed)
+        self.assertIn("Onaylı roller:", prompt)
+        self.assertIn("SPEAKER_00|Customer", prompt)
+        self.assertIn("SPEAKER_01|Representative", prompt)
+        self.assertNotIn("ilgili etikete Unresolved yaz", prompt)
+
+        from services.evaluation import process_evaluation
+
+        work = TaskWork(
+            task_id="task-c003",
+            company_id="sirket-a",
+            call_id="C-003",
+            role_revision=2,
+            audio_path="storage/audio/sirket-a/C-003.mp3",
+            owner_id="worker",
+            stage="evaluation",
+        )
+        with (
+            patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, confirmed)),
+            patch("services.evaluation.request_model_evaluation", return_value=payload) as request,
+            patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
+            patch("services.evaluation.complete_role_review") as role_review,
+            patch("services.evaluation.settings") as settings,
+        ):
+            settings.gemini_api_key = "test-key"
+            settings.gemini_model = "gemini-3.5-flash"
+            process_evaluation(work)
+        request.assert_called_once_with(SEGMENTS, QUESTIONS, "test-key", "gemini-3.5-flash", confirmed)
+        role_review.assert_not_called()
+        save.assert_called_once()
+        prepared = save.call_args.args[1]
+        self.assertEqual(prepared.speaker_roles, confirmed)
+        self.assertEqual(prepared.status, "Final")
+
+    def test_repeated_hallucination_segments_are_shortened_for_the_model(self):
+        repeated = []
+        for index in range(1, 7):
+            repeated.append(
+                {
+                    "segmentId": f"SEG-{index:03d}",
+                    "speakerLabel": "SPEAKER_00" if index % 2 else "SPEAKER_01",
+                    "text": "Altyazı M.K.",
+                    "order": index,
+                }
+            )
+        prompt = build_prompt(repeated, QUESTIONS)
+        self.assertEqual(prompt.count("Altyazı M.K."), 2)
+        self.assertIn("SEG-001|SPEAKER_00|Altyazı M.K.", prompt)
+        self.assertIn("SEG-002|SPEAKER_01|Altyazı M.K.", prompt)
+        self.assertNotIn("SEG-003|", prompt)
+        self.assertNotIn("SEG-006|", prompt)
+
+    def test_internal_repetition_is_shortened_without_changing_the_stored_text(self):
+        original = "Merhaba. Merhaba. Merhaba."
+        segments = [dict(SEGMENTS[0], text=original), SEGMENTS[1]]
+        prompt = build_prompt(segments, QUESTIONS)
+        self.assertIn("SEG-001|SPEAKER_00|Merhaba.", prompt)
+        self.assertNotIn("Merhaba. Merhaba.", prompt)
+        self.assertIn("Faturamı kontrol eder misiniz?", prompt)
+        self.assertEqual(segments[0]["text"], original)
+
+    def test_two_short_repeats_stay_in_the_prompt(self):
+        segments = [
+            {"segmentId": "SEG-001", "speakerLabel": "SPEAKER_00", "text": "tamam", "order": 1},
+            {"segmentId": "SEG-002", "speakerLabel": "SPEAKER_01", "text": "tamam", "order": 2},
+        ]
+        prompt = build_prompt(segments, QUESTIONS)
+        self.assertIn("SEG-001|SPEAKER_00|tamam", prompt)
+        self.assertIn("SEG-002|SPEAKER_01|tamam", prompt)
+
+    def test_six_questions_keep_each_explanation_compact(self):
+        questions = QUESTIONS + [
+            {"questionId": "S-006", "text": "Temsilci bekletmeden devam etti mi?", "version": 1}
+        ]
+        prompt = build_prompt(SEGMENTS, questions)
+        self.assertIn("tek Türkçe cümle", prompt)
+        self.assertIn("en fazla 8 kelime", prompt)
+        self.assertIn("alıntıyı tekrar etmesin", prompt)
+        self.assertNotIn("en fazla 15 kelime", prompt)
+
+    def test_failure_detail_reports_status_timeout_or_schema_without_secrets(self):
+        class ApiFailure(Exception):
+            def __init__(self) -> None:
+                self.code = 503
+                self.status = "UNAVAILABLE"
+                super().__init__("AIzaSySECRETKEY1234567890 " + ("Merhaba " * 40))
+
+        error_type, detail = describe_failure(ApiFailure())
+        self.assertEqual(error_type, "ApiFailure")
+        self.assertEqual(detail, "HTTP_503_UNAVAILABLE")
+        self.assertNotIn("AIza", detail)
+        self.assertNotIn("Merhaba", detail)
+        self.assertNotIn(" ", detail)
+
+        timeout_type, timeout_detail = describe_failure(TimeoutError("read timed out"))
+        self.assertEqual(timeout_type, "TimeoutError")
+        self.assertEqual(timeout_detail, "timeout")
+
+        try:
+            ModelEvaluation.model_validate(
+                {
+                    "speakerRoles": "gizli transkript AIzaSySECRETKEY1234567890",
+                    "items": [],
+                }
+            )
+        except ValidationError as error:
+            schema_type, schema_detail = describe_failure(error)
+        else:
+            self.fail("expected a validation error")
+        self.assertEqual(schema_type, "ValidationError")
+        self.assertTrue(schema_detail.startswith("schema_"))
+        self.assertNotIn("gizli", schema_detail)
+        self.assertNotIn("AIza", schema_detail)
+        self.assertNotIn(" ", schema_detail)
+
+    def test_gemini_client_uses_configured_timeout_and_short_retries(self):
+        self.assertEqual(Settings.model_fields["gemini_timeout_seconds"].default, 90)
+        questions = QUESTIONS + [
+            {"questionId": "S-006", "text": "Temsilci bekletmeden devam etti mi?", "version": 1}
+        ]
+        with (
+            patch("google.genai.Client") as client,
+            patch("workers.evaluation.settings") as settings,
+        ):
+            settings.gemini_timeout_seconds = 90
+            settings.gemini_api_key = ""
+            client.return_value.models.generate_content.side_effect = TimeoutError("timed out")
+            with self.assertRaises(EvaluationRejected) as caught:
+                request_model_evaluation(SEGMENTS, questions, "secret-key", "gemini-3.5-flash")
+        http_options = client.call_args.kwargs["http_options"]
+        self.assertEqual(http_options.timeout, 90_000)
+        self.assertEqual(http_options.retry_options.attempts, 3)
+        self.assertEqual(http_options.retry_options.initial_delay, 0.5)
+        self.assertEqual(http_options.retry_options.max_delay, 2.0)
+        self.assertIn(408, http_options.retry_options.http_status_codes)
+        self.assertIn(504, http_options.retry_options.http_status_codes)
+        self.assertNotIn(400, http_options.retry_options.http_status_codes)
+        self.assertNotIn(429, http_options.retry_options.http_status_codes)
+        schema = client.return_value.models.generate_content.call_args.kwargs["config"].response_schema
+        schema_text = str(schema.model_json_schema())
+        self.assertIn("8 kelime", schema_text)
+        self.assertNotIn("15 kelime", schema_text)
+        thinking = client.return_value.models.generate_content.call_args.kwargs["config"].thinking_config
+        self.assertEqual(GEMINI_THINKING_LEVEL, "LOW")
+        self.assertEqual(thinking.thinking_level, "LOW")
+        self.assertIsNone(thinking.thinking_budget)
+        self.assertIsNone(thinking.include_thoughts)
+        self.assertEqual(caught.exception.category, "evaluation_failed")
+        self.assertEqual(caught.exception.error_type, "TimeoutError")
+        self.assertEqual(caught.exception.error_detail, "timeout")
+        self.assertNotIn("secret-key", caught.exception.error_detail)
+
+    def test_evaluation_failed_log_names_the_exception_without_the_transcript(self):
+        work = TaskWork(
+            task_id="task-c005",
+            company_id="sirket-a",
+            call_id="C-005",
+            role_revision=1,
+            audio_path="storage/audio/sirket-a/C-005.wav",
+            owner_id="worker",
+            stage="evaluation",
+        )
+        secret = "AIzaSySECRETKEY1234567890"
+        with (
+            patch(
+                "services.evaluation.load_call_inputs",
+                side_effect=TimeoutError(f"timed out {secret} Merhaba fatura"),
+            ),
+            patch("services.evaluation.fail_evaluation", return_value="failed"),
+            patch("services.evaluation.log_stage") as stage_log,
+            self.assertLogs("services.evaluation", level="ERROR") as logs,
+        ):
+            process_evaluation(work)
+        end = stage_log.call_args_list[-1]
+        self.assertEqual(end.kwargs["event"], "end")
+        self.assertEqual(end.kwargs["error_category"], "evaluation_failed")
+        self.assertEqual(end.kwargs["error_type"], "TimeoutError")
+        self.assertEqual(end.kwargs["error_detail"], "timeout")
+        self.assertIsNotNone(end.kwargs["duration_ms"])
+        recorded = " ".join(logs.output)
+        self.assertIn("errorCategory=evaluation_failed", recorded)
+        self.assertIn("errorType=TimeoutError", recorded)
+        self.assertIn("errorDetail=timeout", recorded)
+        self.assertNotIn(secret, recorded)
+        self.assertNotIn("Merhaba", recorded)
+        self.assertNotIn(secret, str(end.kwargs))
+
+    def test_resource_exhausted_falls_back_to_flash_once(self):
+        class Exhausted(Exception):
+            def __init__(self) -> None:
+                self.code = 429
+                self.status = "RESOURCE_EXHAUSTED"
+                super().__init__("429 RESOURCE_EXHAUSTED")
+
+        questions = [QUESTIONS[0]]
+        payload = model([("S-001", "Yes")])
+        seen: list[dict] = []
+
+        def generate_content(**kwargs):
+            seen.append(kwargs)
+            if len(seen) == 1:
+                raise Exhausted()
+
+            class Response:
+                parsed = payload
+                text = None
+
+            return Response()
+
+        with (
+            patch("google.genai.Client") as client,
+            patch("workers.evaluation.settings") as settings,
+        ):
+            settings.gemini_timeout_seconds = 90
+            settings.gemini_api_key = ""
+            client.return_value.models.generate_content.side_effect = generate_content
+            result = request_model_evaluation(
+                SEGMENTS,
+                questions,
+                "secret-key",
+                "gemini-3.5-flash",
+            )
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(
+            GEMINI_MODEL_FALLBACKS,
+            (
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-2.5-flash-lite",
+            ),
+        )
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0]["model"], "gemini-3.5-flash")
+        self.assertEqual(seen[1]["model"], "gemini-3.5-flash-lite")
+        self.assertEqual(seen[0]["contents"], seen[1]["contents"])
+        self.assertIs(seen[0]["config"].response_schema, seen[1]["config"].response_schema)
+        http_options = client.call_args.kwargs["http_options"]
+        self.assertEqual(http_options.timeout, 90_000)
+        primary = seen[0]["config"].thinking_config
+        fallback = seen[1]["config"].thinking_config
+        self.assertEqual(primary.thinking_level, "LOW")
+        self.assertIsNone(primary.thinking_budget)
+        self.assertEqual(fallback.thinking_level, "LOW")
+        self.assertIsNone(fallback.thinking_budget)
+
+    def test_not_found_falls_back_to_flash_lite_once(self):
+        class Missing(Exception):
+            def __init__(self) -> None:
+                self.code = 404
+                self.status = "NOT_FOUND"
+                super().__init__("404 NOT_FOUND")
+
+        result, seen = _switch_models([Missing()])
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(
+            [call["model"] for call in seen],
+            ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
+        )
+        self.assertEqual(seen[0]["contents"], seen[1]["contents"])
+        self.assertIs(seen[0]["config"].response_schema, seen[1]["config"].response_schema)
+
+    def test_retired_fallback_continues_to_the_next_model(self):
+        class Exhausted(Exception):
+            def __init__(self) -> None:
+                self.code = 429
+                self.status = "RESOURCE_EXHAUSTED"
+                super().__init__("429 RESOURCE_EXHAUSTED")
+
+        class Missing(Exception):
+            def __init__(self) -> None:
+                self.code = 404
+                self.status = "NOT_FOUND"
+                super().__init__("404 NOT_FOUND. gemini-2.5-flash")
+
+        result, seen = _switch_models([Exhausted(), Missing()])
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(
+            [call["model"] for call in seen],
+            ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0], GEMINI_MODEL_FALLBACKS[1]],
+        )
+        for call in seen:
+            thinking = call["config"].thinking_config
+            self.assertEqual(thinking.thinking_level, "LOW")
+            self.assertIsNone(thinking.thinking_budget)
+
+    def test_exhausted_chain_reaches_gemini_25_flash_lite(self):
+        class Exhausted(Exception):
+            def __init__(self) -> None:
+                self.code = 429
+                self.status = "RESOURCE_EXHAUSTED"
+                super().__init__("429 RESOURCE_EXHAUSTED")
+
+        result, seen = _switch_models([Exhausted(), Exhausted(), Exhausted()])
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(
+            [call["model"] for call in seen],
+            ["gemini-3.5-flash", *GEMINI_MODEL_FALLBACKS],
+        )
+        for call in seen[:-1]:
+            thinking = call["config"].thinking_config
+            self.assertEqual(thinking.thinking_level, "LOW")
+            self.assertIsNone(thinking.thinking_budget)
+        last = seen[-1]["config"].thinking_config
+        self.assertIsNone(last.thinking_level)
+        self.assertEqual(last.thinking_budget, 0)
+        self.assertEqual(seen[-1]["model"], "gemini-2.5-flash-lite")
+
+    def test_primary_name_is_skipped_in_the_fallback_chain(self):
+        class Missing(Exception):
+            def __init__(self) -> None:
+                self.code = 404
+                self.status = "NOT_FOUND"
+                super().__init__("404 NOT_FOUND")
+
+        questions = [QUESTIONS[0]]
+        payload = model([("S-001", "Yes")])
+        seen: list[dict] = []
+
+        def generate_content(**kwargs):
+            seen.append(kwargs)
+            if len(seen) == 1:
+                raise Missing()
+
+            class Response:
+                parsed = payload
+                text = None
+
+            return Response()
+
+        with (
+            patch("google.genai.Client") as client,
+            patch("workers.evaluation.settings") as settings,
+        ):
+            settings.gemini_timeout_seconds = 90
+            settings.gemini_api_key = ""
+            client.return_value.models.generate_content.side_effect = generate_content
+            result = request_model_evaluation(
+                SEGMENTS,
+                questions,
+                "secret-key",
+                "gemini-3.5-flash-lite",
+            )
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(
+            [call["model"] for call in seen],
+            ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+        )
+
+    def test_model_switch_stops_when_the_second_fallback_is_also_unavailable(self):
+        class Missing(Exception):
+            def __init__(self) -> None:
+                self.code = 404
+                self.status = "NOT_FOUND"
+                super().__init__("404 NOT_FOUND")
+
+        seen: list[dict] = []
+        with self.assertRaises(EvaluationRejected) as caught:
+            _switch_models([Missing(), Missing(), Missing(), Missing()], seen)
+        self.assertEqual(
+            [call["model"] for call in seen],
+            ["gemini-3.5-flash", *GEMINI_MODEL_FALLBACKS],
+        )
+        self.assertEqual(len(seen), 4)
+        self.assertEqual(caught.exception.category, "evaluation_failed")
+        self.assertEqual(caught.exception.error_detail, "HTTP_404_NOT_FOUND")
+
+    def test_other_client_errors_do_not_switch_models(self):
+        class Invalid(Exception):
+            def __init__(self) -> None:
+                self.code = 400
+                self.status = "INVALID_ARGUMENT"
+                super().__init__("400 INVALID_ARGUMENT")
+
+        seen: list[dict] = []
+        with self.assertRaises(EvaluationRejected) as caught:
+            _switch_models([Invalid()], seen)
+        self.assertEqual([call["model"] for call in seen], ["gemini-3.5-flash"])
+        self.assertEqual(caught.exception.error_detail, "HTTP_400_INVALID_ARGUMENT")
+
+    def test_invalid_segment_id_is_retried_once_with_a_corrective_prompt(self):
+        bad = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
+        bad.items[0].evidence[0].segmentId = "SEG-404"
+        good = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
+        prompt = build_prompt(SEGMENTS, QUESTIONS, corrective=True)
+        self.assertIn("tam bir Customer ve tam bir Representative", prompt)
+        self.assertIn("evidence.segmentId yalnızca yukarıdaki segment kimliklerinden biri olsun.", prompt)
+        self.assertIn("evidence.quote ilgili segment metninin birebir alt dizisi olsun.", prompt)
+        confirmed = build_prompt(
+            SEGMENTS,
+            QUESTIONS,
+            {"SPEAKER_00": "Customer", "SPEAKER_01": "Representative"},
+            corrective=True,
+        )
+        self.assertIn("Onaylı rol varsa onu değiştirme.", confirmed)
+        work = TaskWork(
+            task_id="task-c007",
+            company_id="sirket-a",
+            call_id="C-007",
+            role_revision=1,
+            audio_path="storage/audio/sirket-a/C-007.wav",
+            owner_id="worker",
+            stage="evaluation",
+        )
+        with (
+            patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
+            patch("services.evaluation.request_model_evaluation", side_effect=[bad, good]) as request,
+            patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
+            patch("services.evaluation.fail_evaluation") as fail,
+            patch("services.evaluation.settings") as settings,
+        ):
+            settings.gemini_api_key = "test-key"
+            settings.gemini_model = "gemini-3.5-flash"
+            process_evaluation(work)
+        self.assertEqual(request.call_count, 2)
+        self.assertEqual(
+            request.call_args_list[0].args,
+            (SEGMENTS, QUESTIONS, "test-key", "gemini-3.5-flash", None),
+        )
+        self.assertEqual(request.call_args_list[0].kwargs, {})
+        self.assertEqual(request.call_args_list[1].kwargs, {"corrective": True})
+        fail.assert_not_called()
+        save.assert_called_once()
+
+    def test_second_invalid_segment_id_fails_the_call(self):
+        bad = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
+        bad.items[0].evidence[0].segmentId = "SEG-404"
+        work = TaskWork(
+            task_id="task-c007b",
+            company_id="sirket-a",
+            call_id="C-007",
+            role_revision=1,
+            audio_path="storage/audio/sirket-a/C-007.wav",
+            owner_id="worker",
+            stage="evaluation",
+        )
+        with (
+            patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
+            patch("services.evaluation.request_model_evaluation", side_effect=[bad, bad]) as request,
+            patch("services.evaluation.save_completed_evaluation") as save,
+            patch("services.evaluation.fail_evaluation", return_value="failed") as fail,
+            patch("services.evaluation.settings") as settings,
+        ):
+            settings.gemini_api_key = "test-key"
+            settings.gemini_model = "gemini-3.5-flash"
+            process_evaluation(work)
+        self.assertEqual(request.call_count, 2)
+        self.assertTrue(request.call_args_list[1].kwargs.get("corrective"))
+        save.assert_not_called()
+        fail.assert_called_once()
+        self.assertEqual(fail.call_args.args[1], "evaluation_failed")
+
+    def test_timeout_rejection_is_not_retried(self):
+        work = TaskWork(
+            task_id="task-c006",
+            company_id="sirket-a",
+            call_id="C-006",
+            role_revision=1,
+            audio_path="storage/audio/sirket-a/C-006.wav",
+            owner_id="worker",
+            stage="evaluation",
+        )
+        with (
+            patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
+            patch(
+                "services.evaluation.request_model_evaluation",
+                side_effect=EvaluationRejected("evaluation_failed", "TimeoutError", "timeout"),
+            ) as request,
+            patch("services.evaluation.fail_evaluation", return_value="failed") as fail,
+            patch("services.evaluation.settings") as settings,
+        ):
+            settings.gemini_api_key = "test-key"
+            settings.gemini_model = "gemini-3.5-flash"
+            process_evaluation(work)
+        request.assert_called_once()
+        fail.assert_called_once()
 
 
 if __name__ == "__main__":

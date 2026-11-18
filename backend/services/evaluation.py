@@ -1,6 +1,9 @@
 import logging
+import time
+from typing import NamedTuple
 
 from core.config import settings
+from core.pipeline_log import log_stage
 from repositories.evaluations import (
     complete_role_review,
     fail_evaluation,
@@ -11,6 +14,9 @@ from repositories.tasks import TaskWork
 from workers.evaluation import (
     EvaluationRejected,
     assess_model_output,
+    confirmed_role_assignment,
+    describe_failure,
+    log_role_resolution,
     normalize_questions,
     normalize_segments,
     request_model_evaluation,
@@ -27,69 +33,168 @@ MESSAGES = {
 ROLE_REVIEW_MESSAGE = "Konuşmacı rolleri belirlenemedi. Değerlendirme başlatılmadı."
 
 
+class _Outcome(NamedTuple):
+    category: str | None
+    error_type: str | None = None
+    error_detail: str | None = None
+
+
 def process_evaluation(work: TaskWork) -> None:
+    started = time.perf_counter()
+    outcome = _Outcome(None)
+    log_stage(work.call_id, "evaluation", event="start", task_id=work.task_id)
     try:
-        raw_segments, raw_questions = load_call_inputs(work.company_id, work.call_id)
-    except Exception:
-        _fail(work, "evaluation_failed", "evaluation")
-        return
+        outcome = _run_evaluation(work)
+    finally:
+        _finish(work, started, outcome)
+
+
+def _run_evaluation(work: TaskWork) -> _Outcome:
+    try:
+        raw_segments, raw_questions, confirmed_roles = load_call_inputs(
+            work.company_id,
+            work.call_id,
+            work.role_revision,
+        )
+    except Exception as error:
+        return _fail(work, "evaluation_failed", "evaluation", error)
     segments = normalize_segments(raw_segments)
     if segments is None:
-        _fail(work, "invalid_segments", "speech")
-        return
+        return _fail(work, "invalid_segments", "speech")
     questions = normalize_questions(raw_questions)
     if questions is None:
-        _fail(work, "evaluation_failed", "evaluation")
-        return
+        return _fail(work, "evaluation_failed", "evaluation")
     if not questions:
-        _fail(work, "no_active_questions", "evaluation")
-        return
+        return _fail(work, "no_active_questions", "evaluation")
     api_key = settings.gemini_api_key.strip()
     model = settings.gemini_model.strip()
     if not api_key or not model:
-        _fail(work, "evaluation_config", "evaluation")
-        return
-    try:
-        model_output = request_model_evaluation(segments, questions, api_key, model)
-        assessment = assess_model_output(model_output, segments, questions)
-    except EvaluationRejected as error:
-        category = error.category if error.category in MESSAGES else "evaluation_failed"
-        _fail(work, category, "evaluation")
-        return
-    except Exception:
-        _fail(work, "evaluation_failed", "evaluation")
-        return
+        return _fail(work, "evaluation_config", "evaluation")
+    role_started = time.perf_counter()
+    supplied, locked_roles = confirmed_role_assignment(confirmed_roles, segments)
+    if supplied and locked_roles is None:
+        log_role_resolution(
+            work.call_id,
+            work.task_id,
+            confirmed_roles,
+            True,
+            _duration_ms(role_started),
+        )
+        _role_review(work)
+        return _Outcome("role_unresolved")
+    assessment = None
+    rejected: EvaluationRejected | None = None
+    for corrective in (False, True):
+        try:
+            if corrective:
+                model_output = request_model_evaluation(
+                    segments,
+                    questions,
+                    api_key,
+                    model,
+                    locked_roles,
+                    corrective=True,
+                )
+            else:
+                model_output = request_model_evaluation(
+                    segments,
+                    questions,
+                    api_key,
+                    model,
+                    locked_roles,
+                )
+            assessment = assess_model_output(
+                model_output,
+                segments,
+                questions,
+                locked_roles,
+            )
+            rejected = None
+            break
+        except EvaluationRejected as error:
+            rejected = error
+            if corrective or not _content_rejection(error):
+                break
+        except Exception as error:
+            return _fail(work, "evaluation_failed", "evaluation", error)
+    if rejected is not None or assessment is None:
+        category = (
+            rejected.category
+            if rejected is not None and rejected.category in MESSAGES
+            else "evaluation_failed"
+        )
+        return _fail(work, category, "evaluation", rejected)
+    log_role_resolution(
+        work.call_id,
+        work.task_id,
+        confirmed_roles,
+        assessment.kind == "role_review" or assessment.evaluation is None,
+        _duration_ms(role_started),
+    )
     if assessment.kind == "role_review" or assessment.evaluation is None:
         _role_review(work)
-        return
+        return _Outcome("role_unresolved")
     try:
         saved = save_completed_evaluation(work, assessment.evaluation)
-    except Exception:
-        _fail(work, "evaluation_failed", "evaluation")
-        return
+    except Exception as error:
+        return _fail(work, "evaluation_failed", "evaluation", error)
     if not saved:
         _log(work, "stale_task")
+        return _Outcome("stale_task")
+    return _Outcome(None)
 
 
-def _fail(work: TaskWork, category: str, processing_stage: str) -> None:
+def _fail(
+    work: TaskWork,
+    category: str,
+    processing_stage: str,
+    error: BaseException | None = None,
+) -> _Outcome:
     if category not in MESSAGES:
         category = "evaluation_failed"
+    error_type, error_detail = _failure_fields(category, error)
     try:
         outcome = fail_evaluation(work, category, MESSAGES[category], processing_stage)
-    except Exception:
-        _log(work, "evaluation_failed")
-        return
+    except Exception as fail_error:
+        if error_type is None:
+            error_type, error_detail = _failure_fields("evaluation_failed", fail_error)
+        _log(work, "evaluation_failed", error_type, error_detail)
+        return _Outcome("evaluation_failed", error_type, error_detail)
     if outcome == "failed":
-        _log(work, category)
-        return
+        _log(work, category, error_type, error_detail)
+        if category != "evaluation_failed":
+            return _Outcome(category)
+        return _Outcome(category, error_type, error_detail)
     _log(work, "stale_task")
+    return _Outcome("stale_task")
+
+
+def _content_rejection(error: EvaluationRejected) -> bool:
+    if error.error_type in {None, "ModelOutput"}:
+        return True
+    detail = error.error_detail or ""
+    return detail.startswith("schema")
+
+
+def _failure_fields(
+    category: str,
+    error: BaseException | None,
+) -> tuple[str | None, str | None]:
+    if category != "evaluation_failed" or error is None:
+        return None, None
+    if isinstance(error, EvaluationRejected) and error.error_type and error.error_detail:
+        return error.error_type, error.error_detail
+    if isinstance(error, EvaluationRejected):
+        return "EvaluationRejected", "evaluation_failed"
+    return describe_failure(error)
 
 
 def _role_review(work: TaskWork) -> None:
     try:
         outcome = complete_role_review(work, ROLE_REVIEW_MESSAGE)
-    except Exception:
-        _log(work, "evaluation_failed")
+    except Exception as error:
+        error_type, error_detail = describe_failure(error)
+        _log(work, "evaluation_failed", error_type, error_detail)
         return
     if outcome == "completed":
         _log(work, "role_unresolved")
@@ -97,7 +202,43 @@ def _role_review(work: TaskWork) -> None:
     _log(work, "stale_task")
 
 
-def _log(work: TaskWork, category: str) -> None:
+def _finish(work: TaskWork, started: float, outcome: _Outcome) -> None:
+    stage = "failed" if outcome.category else "completed"
+    error_type = outcome.error_type if outcome.category == "evaluation_failed" else None
+    error_detail = outcome.error_detail if outcome.category == "evaluation_failed" else None
+    log_stage(
+        work.call_id,
+        stage,
+        event="end",
+        task_id=work.task_id,
+        duration_ms=_duration_ms(started),
+        error_category=outcome.category,
+        error_type=error_type,
+        error_detail=error_detail,
+    )
+
+
+def _duration_ms(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
+def _log(
+    work: TaskWork,
+    category: str,
+    error_type: str | None = None,
+    error_detail: str | None = None,
+) -> None:
+    if category == "evaluation_failed" and error_type and error_detail:
+        logger.error(
+            "callId=%s taskId=%s stage=%s errorCategory=%s errorType=%s errorDetail=%s",
+            work.call_id,
+            work.task_id,
+            "evaluation",
+            category,
+            error_type,
+            error_detail,
+        )
+        return
     logger.error(
         "callId=%s taskId=%s stage=%s errorCategory=%s",
         work.call_id,

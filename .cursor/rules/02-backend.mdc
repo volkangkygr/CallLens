@@ -1,39 +1,36 @@
-# CallLens — Proje Kuralları
+---
+description: FastAPI, Firestore şeması, BR-01–BR-08, işlem kilidi, yerel ses deposu ve M1 8 GB bellek bütçesi
+globs: backend/**/*.py
+alwaysApply: false
+---
 
-Bu dosya, `docs/RAD.md` ve `docs/SDD.md` ile birlikte uygulamanın bağlayıcı kaynağıdır. Çelişki olursa önce RAD iş kuralları (BR-01–BR-08) ve fonksiyonel gereksinimler, sonra SDD mimarisi geçerlidir. Aşağıdaki ses deposu kararı, SDD’deki Cloud Storage maddesinin bilinçli ve belgelenmiş sapmasıdır.
+# CallLens — backend
 
-## 1. Kapsam
-- CallLens, Türkçe müşteri hizmetleri çağrılarının yapay zeka destekli kalite değerlendirmesidir (Işık Üniversitesi COMP/SOFT 4902/4912).
-- Birincil aktör şirket değerlendiricisidir. Sistem istihdam veya disiplin kararı vermez.
-- Desteklenen girdi: tek tek yüklenen, en fazla 10 dakika, en fazla 50 MB, iki konuşmacılı MP3 veya WAV (NFR-08). AAC ve diğer formatlar kabul edilmez (SC-07).
-- Hedef çalışma ortamı: MacBook Air M1, 8 GB RAM. Chrome ve Safari masaüstü. Mobil arayüz kapsam dışıdır (NFR-01).
-- Son kullanıcı metinleri, doğrulama mesajları ve hata uyarıları Türkçedir (NFR-01).
+Python 3.11+, FastAPI, Pydantic v2, type hints, async/await. Katmanlar: `api/`, `services/`, `repositories/`, `workers/`, `schemas/`, `core/`.
 
-## 2. Mimari
-- Backend: Python 3.11+, FastAPI, Pydantic v2, type hints, async/await. Katmanlar: `api/`, `services/`, `repositories/`, `workers/`, `schemas/`, `core/`.
-- Frontend: React fonksiyonel bileşenler ve Hooks, Tailwind CSS. Tarayıcı yetki, puan veya şirket izolasyonu uygulamaz.
-- İş kuralları yalnızca backend’de çalışır: puan, rol revizyonu, soru anlık kopyası, şirket izolasyonu, silme ve performans.
-- Korumalı her istek `Authorization: Bearer <Firebase ID Token>` ile FastAPI’ye gider. React Firestore’a, Cloud Storage’a ve ses dosyalarına doğrudan erişemez.
 - Yerel tarayıcı–backend trafiği loopback üzerinde HTTP olabilir. Firebase ve Gemini çağrıları HTTPS kullanır (SDD 3.5).
 - Gemini entegrasyonu `google-genai` paketidir (`from google import genai`). Eski `google-generativeai` kullanılmaz. Model yanıtı, puan hesaplamadan önce Pydantic şemasıyla doğrulanır (`validateAIResponse`). Sağlayıcı değişirse puan ve yetki kodu değişmez (NFR-14).
+- Puan formülü servis katmanında tek yerde durur.
+- Kullanıcıya dönük hata, işlemin neden olmadığını Türkçe söyler.
 
-## 3. Çok kiracılı izolasyon (NFR-11)
-- Her değerlendirici tam olarak bir şirkete aittir. Aynı şirketteki değerlendiricilerin yetkileri aynıdır. Açık kayıt, şirket değiştirme ve hesap yönetimi yoktur.
-- `companyId` istek gövdesinden, sorgu parametresinden veya istemcinin gönderdiği başka bir alandan alınmaz. Backend, doğrulanmış token `uid` değerini `companies/{companyId}/reviewers/{uid}` kaydıyla eşler. Belge kimliği Firebase Auth UID’dir.
-- Çağrı, soru, temsilci, transkript, değerlendirme, not, performans ve ses işlemlerinde kaynak o şirkete ait değilse işlem reddedilir. Arayüzde gizleme yetki yerine geçmez (SC-08).
-- Firestore Security Rules istemciye kapalı kalır: `allow read, write: if false;`. Admin SDK (`serviceAccountKey.json`) bu kuralları baypas eder.
+## Başlatma ve günlük
+- Geliştirme komutu `backend/` içinden çalışır ve yalnızca kod klasörlerini izler. `storage/`, `venv/` ve `tests/` izlenmez:
 
-## 4. Ses deposu — SDD sapması
+`uvicorn main:app --reload --reload-dir api --reload-dir core --reload-dir services --reload-dir workers --reload-dir repositories --reload-dir schemas`
+
+- Pipeline geçişleri (`speech`, `diarization`, `role_resolution`, `evaluation`, `completed`, `failed`) tek satırdır: `callId`, `stage`, `event`, varsa `taskId`, `durationMs`, `confirmedRoleMap=present|absent`, `errorCategory`.
+- API anahtarı, token, ham transkript ve rol haritasının içeriği loga yazılmaz.
+
+## Ses deposu — SDD sapması
 SDD 3.3.4, 3.4.3 ve `storeAudio()` kaydı Firebase Cloud Storage’da tutar. Spark planında kalmak için (NFR-16) ses dosyaları yerel kalıcı diskte tutulur:
 
 `backend/storage/audio/{companyId}/{callId}.{ext}`
 
 - Dizin geçicidir diye kullanılmaz; uygulama yeniden başlasa da dosya durur (NFR-07).
-- `backend/storage/` Git’e girmez. Loga, istemciye veya repoya ses içeriği yazılmaz.
 - Firestore’da yalnızca `audioPath` referansı durur. İndirme ve silme `GET/DELETE` yetkili FastAPI uçlarından yapılır. Herkese açık bağlantı yoktur (NFR-13).
 - SDD’deki Cloud Storage güvenlik kuralları bu sapma yüzünden ses için uygulanmaz. Yetki yine backend’dedir.
 
-## 5. Firestore şeması
+## Firestore şeması
 Şirket verisi şirket altında toplanır. Yalnızca görev kuyruğu uygulama genelinde üst düzeydir, çünkü tek aktif iş kuralı tüm uygulamayı kapsar.
 
 - `companies/{companyId}`
@@ -56,11 +53,11 @@ SDD 3.3.4, 3.4.3 ve `storeAudio()` kaydı Firebase Cloud Storage’da tutar. Spa
 - Değerlendirme `status`: `Provisional` veya `Final`
 - Görev `state`: `Pending`, `Active`, `Completed`, `Failed`, `Invalidated`
 
-Arayüz rozeti, RAD Şekil 9’daki ayrımı bu alanlardan üretir: `Completed` ve güncel değerlendirme varsa kullanıcıya `Provisional` veya `Final` gösterilir. `Completed` diye ayrı bir kullanıcı etiketi yoktur. Türkçe etiketler: Beklemede, İşleniyor, Rol İncelemesi, Geçici, Kesin, Başarısız, Siliniyor.
-
 Değerlendirme kalemi alanları ayrı durur: `aiAnswer` (`Yes`, `No`, `Unresolved`), `explanation`, `evidence`, `uncertaintyFlag`, `reviewReason`, `reviewerDecision` (`Yes`, `No` veya boş), `decidedBy`, `decidedAt`. Özgün AI yanıtının üzerine yazılmaz.
 
-## 6. İş kuralları
+Arayüz rozeti bu alanlardan üretilir; `Completed` diye ayrı bir kullanıcı etiketi yoktur. Ayrıntılı Türkçe etiketler frontend kuralındadır.
+
+## İş kuralları
 
 **BR-01 Geçerli yanıt.** Değerlendirici kararı varsa geçerli yanıt odur. Yoksa kesin AI `Yes` veya `No` geçerlidir. Değerlendirici kararı olmayan `Unresolved` yanıtlanmamış sayılır. Özgün AI yanıtı korunur.
 
@@ -87,7 +84,7 @@ Ek kurallar:
 - Genel not puanı değiştirmez. Rol değişiminde ve yeniden denemede kalır (UC-08).
 - Rol değiştirme ve çağrı silme, silinecek içeriği söyleyen bir onay ister. Vazgeçmek kayıtlı veriyi değiştirmez (NFR-03).
 
-## 7. Arka plan işleme
+## Arka plan işleme
 - Uygulama genelinde aynı anda tek çağrı işlenir (NFR-08). Kilit, `processingTasks` üzerinde Firestore transaction ile alınır. Diğer kabul edilmiş çağrılar `Pending` kalır. Etkileşimli istekler bu sırada bloklanmaz (NFR-09).
 - Konuşmacı rolleri kurulamazsa çağrı `Role Review` olur, değerlendirme ve puan üretilmez, işlem yuvası bırakılır. Transkript ve soru anlık kopyası durur (UC-04 4.2).
 - Sonuç yazılmadan önce çağrı hâlâ vardır, `Deleting` değildir, görevin `roleRevision` değeri çağrınınkiyle aynıdır ve görev `Invalidated` değildir. Değilse sonuç atılır (NFR-06).
@@ -95,23 +92,7 @@ Ek kurallar:
 - Bozuk, eksik veya başarısız model çıktısı kontrollü hatadır. Eksik soru yanıtı sessizce atlanıp `Final` üretilmez (NFR-04).
 - Silme onayının ardından çağrı `Deleting` olur, normal erişim kapanır, açık görevler geçersiz olur ve performans dışı kalır. Ses, anlık kopya, transkript, değerlendirme, kararlar ve notlar silinir. Silme yarım kalırsa durum `Deleting` kalır ve başarı bildirilmez. Geç gelen sonuç silinen içeriği geri getiremez (SC-09).
 
-## 8. M1 8 GB
-- Konuşma işleme aynı MacBook Air üzerinde, arka plan işçisinde çalışır. Varsayılan ASR `faster-whisper` `small`, `int8`’dir. Bu, SDD’deki Whisper ailesinin 8 GB bellek bütçesine göre seçilmiş çalışma biçimidir. `medium` ve `large` yüklenmez.
-- Diyarizasyon `pyannote.audio` ile yapılır. Whisper ve pyannote aynı anda kalıcı olarak bellekte tutulmaz; adım bitince model bırakılır.
+## M1 8 GB
+- Konuşma işleme aynı MacBook Air üzerinde, arka plan işçisinde çalışır. Varsayılan ASR `mlx-whisper` `mlx-community/whisper-large-v3-turbo`, Apple Silicon Metal’dir. Kelime zaman damgası ve `no_repeat_ngram_size` kullanılmaz. Ölçülen tepe RSS 2500 MB’ı aşarsa model `mlx-community/whisper-large-v3-turbo-q4` olur. Aynı çağrıda iki model yüklenmez.
+- Diyarizasyon `pyannote.audio` ile, transkripsiyondan önce yapılır. Pyannote ve mlx-whisper aynı anda kalıcı olarak bellekte tutulmaz; adım bitince model bırakılır.
 - Ölçüm bu seçimin 8 GB içinde kaldığını göstermezse model küçültülür. Süre hedefi değiştirilmeden önce ölçüm yazılır (NFR-10): on dakikalık kayıtta, konuşma işleminin başlangıcından kayıtlı değerlendirmeye kadar aktif süre, denemelerin en az %90’ında 15 dakikayı geçmemelidir. Kuyruk beklemesi, aktif işlem ve uçtan uca süre ayrı kaydedilir.
-- Çağrı listesi, çağrı detayı (ses yüklemesi hariç), sorular ve performans sayfaları, 100 kayda kadar bir şirkette 3 saniye hedefiyle açılır (NFR-09).
-
-## 9. Gizlilik ve günlük (NFR-12, NFR-13, NFR-15)
-- Parola doğrulaması Firebase Authentication’dadır. Backend düz metin parola saklamaz (NFR-12).
-- Hizmet hesabı ve `GEMINI_API_KEY` istemci kodunda, Git’te, belgelerde ve günlükte yer almaz.
-- Günlük yalnızca `callId`, `taskId`, `stage` ve `errorCategory` taşır. Parola, API anahtarı, tam ses ve tam transkript yazılmaz.
-- Kullanıcıya dönük hata, işlemin neden olmadığını Türkçe söyler. Yığın izi ve kimlik bilgisi gösterilmez.
-
-## 10. Kod düzeni
-- Yeni korumalı uç, şirket çözümünü atlayan bir kestirme içermez.
-- Puan formülü servis katmanında tek yerde durur. Arayüz puanı yeniden hesaplamaz; backend’in döndürdüğü güncel puanı ve `Henüz yok` durumunu gösterir.
-- Test verisi, kullanım şartı izin veren kayıtlardan gelir (NFR-19). Okul prototipi üretim sertifikası veya KVKK uyumluluğu iddia etmez (NFR-20).
-
-## 11. Git commit
-- Commit mesajına `Co-authored-by`, `cursoragent` veya başka bir araç imzası eklenmez.
-- Yazar ve committer yalnızca istenen kişidir. Mesajda ikinci bir yazar satırı bulunmaz.

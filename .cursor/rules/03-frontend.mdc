@@ -1,0 +1,37 @@
+---
+description: React ve Tailwind, Türkçe durum rozetleri, puan gösterimi ve tarayıcı yetki sınırları
+globs: frontend/**/*
+alwaysApply: false
+---
+
+# CallLens — frontend
+
+React fonksiyonel bileşenler ve Hooks, Tailwind CSS. Chrome ve Safari masaüstü. Mobil arayüz kapsam dışıdır (NFR-01).
+
+## Yetki
+- Tarayıcı yetki, puan veya şirket izolasyonu uygulamaz. Korumalı her istek `Authorization: Bearer <Firebase ID Token>` ile FastAPI’ye gider.
+- React Firestore’a, Cloud Storage’a ve ses dosyalarına doğrudan erişemez. Ses indirme ve silme yetkili FastAPI `GET`/`DELETE` uçlarındandır. Herkese açık ses bağlantısı yoktur (NFR-13).
+- `companyId` istek gövdesine, sorgu parametresine veya başka bir istemci alanına yazılmaz. Listede gizleme yetki yerine geçmez (SC-08).
+- Arayüz puanı yeniden hesaplamaz. Backend’in döndürdüğü güncel puanı ve `Henüz yok` durumunu gösterir. Özgün AI puanı ayrı alandır; yanıt düzeltmesinden sonra da karşılaştırma için durur.
+
+## Dil ve onay
+- Son kullanıcı metinleri, doğrulama mesajları ve hata uyarıları Türkçedir (NFR-01). Yığın izi ve kimlik bilgisi gösterilmez.
+- Evet, başarılı davranışı temsil eder. Olumlu ifade arayüzde anlatılır; otomatik denetlenmez (FR-03, NFR-03).
+- Rol değiştirme ve çağrı silme, silinecek içeriği söyleyen bir onay ister. Vazgeçmek kayıtlı veriyi değiştirmez (NFR-03).
+- Yüklemede mevcut temsilci seçilir veya yeni kimlik ve ad girilir. Ad kimlik değildir (FR-05).
+
+## Durum rozetleri
+Çağrıdaki `processingStatus` ile değerlendirmedeki `status` ayrıdır. Rozet, RAD Şekil 9’daki ayrımı bu alanlardan üretir.
+
+- `processingStatus`: `Pending`, `Processing`, `Role Review`, `Failed`, `Deleting`, `Completed`
+- Değerlendirme `status`: `Provisional` veya `Final`
+- `Completed` ve güncel değerlendirme varsa kullanıcıya `Provisional` veya `Final` gösterilir. `Completed` diye ayrı bir kullanıcı etiketi yoktur.
+
+Türkçe etiketler: Beklemede, İşleniyor, Rol İncelemesi, Geçici, Kesin, Başarısız, Siliniyor.
+
+## Puan ve performans gösterimi
+- Yanıtlanan soru yoksa puan yoktur. Arayüzde `Henüz yok` yazılır; 0 yazılmaz (BR-03). Ölçüt başarısında da uygun yanıt yoksa sonuç yoktur; 0 yazılmaz (BR-07).
+- Ekrandaki puan, ortalama ve yüzde bir ondalık basamaktır. Ara hesap yuvarlanmaz (BR-08).
+- Zaman görünümü her uygun çağrının güncel final puanını kendi çağrı tarihinde gösterir. Aynı tarihteki çağrılar ayrı kayıttır (BR-08).
+- Genel not puanı değiştirmez (UC-08).
+- Çağrı listesi, çağrı detayı (ses yüklemesi hariç), sorular ve performans sayfaları, 100 kayda kadar bir şirkette 3 saniye hedefiyle açılır (NFR-09).

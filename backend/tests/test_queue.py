@@ -3,10 +3,12 @@ from datetime import datetime, timedelta, timezone
 
 from repositories.tasks import (
     choose_claim,
+    choose_retry_task,
     is_speech_stage,
     is_worker_stage,
     is_stale_timestamp,
     next_stage_for_retry,
+    retry_is_blocked,
     write_gate,
 )
 
@@ -126,6 +128,17 @@ class QueueSelectionTests(unittest.TestCase):
         chosen = choose_claim([], [evaluation], "worker-a", NOW)
         self.assertEqual(chosen["taskId"], "task-1")
         self.assertIsNone(choose_claim([], [], "worker-a", NOW))
+
+    def test_fresh_active_task_blocks_retry_and_stale_or_pending_does_not(self):
+        fresh = task(taskId="active", state="Active", lastUpdated=FRESH)
+        stale = task(taskId="stale", state="Active", lastUpdated=STALE)
+        pending = task(taskId="pending", state="Pending", lastUpdated=FRESH)
+        failed = task(taskId="failed", state="Failed", createdAt=STALE)
+        self.assertTrue(retry_is_blocked([fresh, failed], NOW))
+        self.assertFalse(retry_is_blocked([stale, pending, failed], NOW))
+        self.assertEqual(choose_retry_task([stale, pending, failed], NOW)["taskId"], "failed")
+        self.assertEqual(choose_retry_task([pending], NOW)["taskId"], "pending")
+        self.assertEqual(choose_retry_task([stale], NOW)["taskId"], "stale")
 
     def test_retry_keeps_evaluation_when_transcript_is_saved(self):
         self.assertEqual(next_stage_for_retry("evaluation"), "evaluation")

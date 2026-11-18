@@ -12,9 +12,16 @@ def evaluation_id_for(role_revision: int) -> str:
     return f"EV-{role_revision:03d}"
 
 
-def load_call_inputs(company_id: str, call_id: str) -> tuple[list[dict], list[dict]]:
+def load_call_inputs(
+    company_id: str,
+    call_id: str,
+    role_revision: int,
+) -> tuple[list[dict], list[dict], dict[str, str] | None]:
     database = get_firestore()
     call_ref = _call_ref(database, company_id, call_id)
+    call_snapshot = call_ref.get()
+    call = call_snapshot.to_dict() if call_snapshot.exists else None
+    confirmed = _confirmed_role_map(call, role_revision)
     segments: list[dict] = []
     for document in call_ref.collection("segments").stream():
         data = document.to_dict() or {}
@@ -27,7 +34,42 @@ def load_call_inputs(company_id: str, call_id: str) -> tuple[list[dict], list[di
         if "questionId" not in data:
             data["questionId"] = document.id
         questions.append(data)
-    return segments, questions
+    return segments, questions, confirmed
+
+
+def question_snapshot_texts(company_id: str, call_id: str) -> list[str]:
+    if not isinstance(company_id, str) or not company_id.strip():
+        return []
+    if not isinstance(call_id, str) or not call_id.strip():
+        return []
+    try:
+        documents = (
+            _call_ref(get_firestore(), company_id, call_id)
+            .collection("questionSnapshot")
+            .stream()
+        )
+        texts: list[str] = []
+        for document in documents:
+            text = (document.to_dict() or {}).get("text")
+            if isinstance(text, str) and text.strip():
+                texts.append(text)
+    except Exception:
+        return []
+    return texts
+
+
+def _confirmed_role_map(call: dict | None, role_revision: int) -> dict[str, str] | None:
+    if not isinstance(call, dict) or call.get("roleRevision") != role_revision:
+        return None
+    raw = call.get("confirmedRoleMap")
+    if not isinstance(raw, dict) or not raw:
+        return None
+    confirmed: dict[str, str] = {}
+    for label, role in raw.items():
+        if not isinstance(label, str) or not isinstance(role, str):
+            return None
+        confirmed[label] = role
+    return confirmed
 
 
 def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> bool:

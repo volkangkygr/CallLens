@@ -1,5 +1,7 @@
 import logging
 
+from repositories.evaluations import question_snapshot_texts
+from repositories.reviewers import company_name
 from repositories.tasks import TaskWork, fail_speech, save_transcript
 from services.evaluation import process_evaluation
 from workers.speech import SpeechFailed, build_transcript
@@ -19,7 +21,13 @@ def process_claimed(work: TaskWork) -> None:
         process_evaluation(work)
         return
     try:
-        segments = build_transcript(work.company_id, work.call_id, work.audio_path)
+        segments = build_transcript(
+            work.company_id,
+            work.call_id,
+            work.audio_path,
+            company_name(work.company_id),
+            question_snapshot_texts(work.company_id, work.call_id),
+        )
     except SpeechFailed as error:
         _fail(work, error.category)
         return

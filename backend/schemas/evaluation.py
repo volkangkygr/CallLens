@@ -16,7 +16,9 @@ class SpeakerRoleAssignment(BaseModel):
 class QuestionResult(BaseModel):
     questionId: str
     aiAnswer: Literal["Yes", "No", "Unresolved"]
-    explanation: str = Field(description="Türkçe gerekçe")
+    explanation: str = Field(
+        description="Tek Türkçe cümle, en fazla 15 kelime, kanıta dayalı, alıntıyı tekrar etmez"
+    )
     evidence: list[EvidenceQuote] = Field(default_factory=list)
     uncertaintyFlag: bool
     reviewReason: str = ""

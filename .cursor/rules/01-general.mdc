@@ -1,0 +1,40 @@
+---
+description: CallLens kapsamı, gizlilik, çok kiracılı güvenlik ilkesi ve Git commit kuralları
+alwaysApply: true
+---
+
+# CallLens — genel
+
+`docs/RAD.md` ve `docs/SDD.md` bağlayıcıdır. Çelişkide önce RAD iş kuralları (BR-01–BR-08) ve fonksiyonel gereksinimler, sonra SDD mimarisi geçerlidir. Ses dosyalarının yerel diskte tutulması, SDD’deki Cloud Storage maddesinin bilinçli sapmasıdır; ayrıntı backend kuralındadır.
+
+## Kapsam
+- CallLens, Türkçe müşteri hizmetleri çağrılarının yapay zeka destekli kalite değerlendirmesidir (Işık Üniversitesi COMP/SOFT 4902/4912).
+- Birincil aktör şirket değerlendiricisidir. Sistem istihdam veya disiplin kararı vermez.
+- Desteklenen girdi: tek tek yüklenen, en fazla 10 dakika, en fazla 50 MB, iki konuşmacılı MP3 veya WAV (NFR-08). AAC ve diğer formatlar kabul edilmez (SC-07).
+- Hedef ortam: MacBook Air M1, 8 GB RAM. Chrome ve Safari masaüstü. Mobil arayüz kapsam dışıdır (NFR-01).
+- Son kullanıcı metinleri, doğrulama mesajları ve hata uyarıları Türkçedir (NFR-01). Yığın izi ve kimlik bilgisi gösterilmez.
+- İş kuralları yalnızca backend’de çalışır: puan, rol revizyonu, soru anlık kopyası, şirket izolasyonu, silme ve performans. Arayüz puanı yeniden hesaplamaz.
+- Test verisi, kullanım şartı izin veren kayıtlardan gelir (NFR-19). Okul prototipi üretim sertifikası veya KVKK uyumluluğu iddia etmez (NFR-20).
+
+## Çok kiracılı izolasyon (NFR-11)
+- Her değerlendirici tam olarak bir şirkete aittir. Aynı şirketteki değerlendiricilerin yetkileri aynıdır. Açık kayıt, şirket değiştirme ve hesap yönetimi yoktur.
+- `companyId` istek gövdesinden, sorgu parametresinden veya istemcinin gönderdiği başka bir alandan alınmaz. Backend, doğrulanmış token `uid` değerini `companies/{companyId}/reviewers/{uid}` kaydıyla eşler. Belge kimliği Firebase Auth UID’dir.
+- Çağrı, soru, temsilci, transkript, değerlendirme, not, performans ve ses işlemlerinde kaynak o şirkete ait değilse işlem reddedilir. Arayüzde gizleme yetki yerine geçmez (SC-08).
+- Firestore Security Rules istemciye kapalı kalır: `allow read, write: if false;`. Admin SDK (`serviceAccountKey.json`) bu kuralları baypas eder.
+- Korumalı her istek `Authorization: Bearer <Firebase ID Token>` ile FastAPI’ye gider. React Firestore’a, Cloud Storage’a ve ses dosyalarına doğrudan erişemez.
+- Yeni korumalı uç, şirket çözümünü atlayan bir kestirme içermez.
+
+## Gizlilik ve günlük (NFR-12, NFR-13, NFR-15)
+- Parola doğrulaması Firebase Authentication’dadır. Backend düz metin parola saklamaz (NFR-12).
+- Hizmet hesabı ve `GEMINI_API_KEY` istemci kodunda, Git’te, belgelerde ve günlükte yer almaz.
+- Günlük `callId`, `taskId`, `stage`, `errorCategory`, aşama süresi (`durationMs`) ve onaylı rol haritasının yalnızca `present` veya `absent` durumunu taşıyabilir. Parola, API anahtarı, token, tam ses, konuşmacı rol eşlemesinin kendisi ve tam transkript yazılmaz.
+- `backend/storage/` Git’e girmez. Loga, istemciye veya repoya ses içeriği yazılmaz.
+
+## Yerel geliştirme (M1, 8 GB)
+- Frontend (Vite HMR) geliştirme sırasında açık kalabilir.
+- Backend’de çoklu dosya değişikliği veya paket kurulumu yapılacaksa çalışan `uvicorn` süreci varsa önce durdurulur. Durdurulamıyorsa kullanıcı uyarılır.
+- Backend çıplak `uvicorn main:app --reload` ile tüm dizini izleyecek şekilde başlatılmaz. `storage/` altına yazılan ses, yeniden yükleme tetikler ve konuşma modellerini tekrar belleğe alır.
+
+## Git commit
+- Commit mesajına `Co-authored-by`, `cursoragent` veya başka bir araç imzası eklenmez.
+- Yazar ve committer yalnızca istenen kişidir. Mesajda ikinci bir yazar satırı bulunmaz.

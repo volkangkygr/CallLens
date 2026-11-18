@@ -96,8 +96,12 @@ async def retry_call(
         raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
     except RetryRejected as error:
         raise HTTPException(status_code=error.status_code, detail=error.detail) from None
-    except Exception:
-        logger.error("callId=%s errorCategory=call_retry_failed", call_id)
+    except Exception as exc:
+        logger.error(
+            "callId=%s errorCategory=call_retry_failed exception=%s",
+            call_id,
+            type(exc).__name__,
+        )
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
 
 

@@ -59,6 +59,7 @@ def role_call_update(revision: int, roles: dict[str, str]) -> dict:
     return {
         "roleRevision": revision,
         "speakerRoles": roles,
+        "confirmedRoleMap": roles,
         "processingStatus": "Pending",
         "processingStage": "evaluation",
         "currentScore": None,

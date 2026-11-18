@@ -1,14 +1,52 @@
+import re
 from typing import NamedTuple
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 
-from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem
+from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem, QuestionResult
+from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, settings
+from core.pipeline_log import log_stage
 from services.scoring import ScoredItem, current_score, evaluation_status, original_score
+
+_COMPACT_QUESTION_COUNT = 6
+_DEFAULT_TIMEOUT_SECONDS = 90
+_RETRY_ATTEMPTS = 3
+_RETRY_INITIAL_DELAY_SECONDS = 0.5
+_RETRY_MAX_DELAY_SECONDS = 2.0
+_RETRY_STATUS_CODES = (408, 500, 502, 503, 504)
+_HALLUCINATION_MARKERS = (
+    "altyazı",
+    "izlediğiniz için teşekkür",
+    "abone ol",
+    "beğenmeyi unutmayın",
+    "translated by",
+    "subtitles by",
+    "amara.org",
+)
+_DETAIL_SAFE = re.compile(r"[^0-9A-Za-z_.:|+-]+")
+_API_KEY_SHAPE = re.compile(r"AIza[0-9A-Za-z\-_]{8,}")
+
+
+class _CompactQuestionResult(QuestionResult):
+    explanation: str = Field(
+        description="Tek Türkçe cümle, en fazla 8 kelime, kanıta dayalı, alıntıyı tekrar etmez"
+    )
+
+
+class _CompactModelEvaluation(ModelEvaluation):
+    items: list[_CompactQuestionResult]
 
 
 class EvaluationRejected(Exception):
-    def __init__(self, category: str) -> None:
+    def __init__(
+        self,
+        category: str,
+        error_type: str | None = None,
+        error_detail: str | None = None,
+    ) -> None:
         self.category = category
+        self.error_type = error_type
+        self.error_detail = error_detail
         super().__init__(category)
 
 
@@ -17,20 +55,45 @@ class Assessment(NamedTuple):
     evaluation: PreparedEvaluation | None
 
 
-def build_prompt(segments: list[dict], questions: list[dict]) -> str:
-    lines = [
-        "Yalnızca aşağıdaki Türkçe çağrı dökümünü kullan.",
-        "Her konuşmacı etiketine Customer veya Representative yaz.",
-        "Tam bir müşteri ve tam bir temsilci kurulamıyorsa ilgili etikete Unresolved yaz.",
-        "Her soruyu temsilcinin davranışına göre Yes, No veya Unresolved yanıtla.",
-        "explanation ve reviewReason Türkçe olsun.",
-        "evidence.quote, ilgili segment metninin birebir alt dizisi olsun.",
-        "Dayanak yoksa Unresolved ver ve evidence boş bırak.",
-        "Sayısal puan üretme.",
-        "",
-        "Segmentler:",
-    ]
-    for segment in segments:
+def build_prompt(
+    segments: list[dict],
+    questions: list[dict],
+    confirmed_roles: dict[str, str] | None = None,
+    corrective: bool = False,
+) -> str:
+    word_limit = 8 if len(questions) >= _COMPACT_QUESTION_COUNT else 15
+    lines = ["Yalnızca aşağıdaki Türkçe çağrı dökümünü kullan."]
+    if confirmed_roles:
+        lines.append("Konuşmacı rolleri onaylanmıştır. Bu rolleri değiştirme.")
+        lines.append("Değerlendirmeyi yalnızca aşağıdaki rollere göre yap.")
+    else:
+        lines.append("Her konuşmacı etiketine Customer veya Representative yaz.")
+        lines.append(
+            "Tam bir müşteri ve tam bir temsilci kurulamıyorsa ilgili etikete Unresolved yaz."
+        )
+    lines.extend(
+        [
+            "Her soruyu temsilcinin davranışına göre Yes, No veya Unresolved yanıtla.",
+            (
+                "explanation tek Türkçe cümle olsun, "
+                f"en fazla {word_limit} kelime içersin, kanıta dayansın ve alıntıyı tekrar etmesin."
+            ),
+            "reviewReason Türkçe olsun.",
+            "evidence.quote, ilgili segment metninin birebir alt dizisi olsun.",
+            "Dayanak yoksa Unresolved ver ve evidence boş bırak.",
+            "Sayısal puan üretme.",
+        ]
+    )
+    if len(questions) >= _COMPACT_QUESTION_COUNT:
+        lines.append("Çok sorulu çağrı: her açıklama kısa kalsın.")
+    if confirmed_roles:
+        lines.append("")
+        lines.append("Onaylı roller:")
+        for label in sorted(confirmed_roles):
+            lines.append(f"{label}|{confirmed_roles[label]}")
+    lines.append("")
+    lines.append("Segmentler:")
+    for segment in collapse_repeated_hallucinations(segments):
         lines.append(
             f"{segment['segmentId']}|{segment['speakerLabel']}|{segment['text']}"
         )
@@ -38,6 +101,18 @@ def build_prompt(segments: list[dict], questions: list[dict]) -> str:
     lines.append("Sorular:")
     for question in questions:
         lines.append(f"{question['questionId']}|{question['text']}")
+    if corrective:
+        lines.append("")
+        lines.append("Düzeltme:")
+        lines.append(
+            "Konuşmacı rolleri katı olsun: tam bir Customer ve tam bir Representative."
+        )
+        if confirmed_roles:
+            lines.append("Onaylı rol varsa onu değiştirme.")
+        lines.append(
+            "evidence.segmentId yalnızca yukarıdaki segment kimliklerinden biri olsun."
+        )
+        lines.append("evidence.quote ilgili segment metninin birebir alt dizisi olsun.")
     return "\n".join(lines)
 
 
@@ -46,6 +121,8 @@ def request_model_evaluation(
     questions: list[dict],
     api_key: str,
     model: str,
+    confirmed_roles: dict[str, str] | None = None,
+    corrective: bool = False,
 ) -> ModelEvaluation:
     from google import genai
     from google.genai import types
@@ -53,22 +130,33 @@ def request_model_evaluation(
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=60_000,
-            retry_options=types.HttpRetryOptions(attempts=2, initial_delay=1, max_delay=4),
+            timeout=_gemini_timeout_ms(),
+            retry_options=types.HttpRetryOptions(
+                attempts=_RETRY_ATTEMPTS,
+                initial_delay=_RETRY_INITIAL_DELAY_SECONDS,
+                max_delay=_RETRY_MAX_DELAY_SECONDS,
+                exp_base=2,
+                jitter=0,
+                http_status_codes=list(_RETRY_STATUS_CODES),
+            ),
         ),
     )
+    prompt = build_prompt(segments, questions, confirmed_roles, corrective)
+    schema = _response_model(len(questions))
     try:
-        response = client.models.generate_content(
-            model=model,
-            contents=build_prompt(segments, questions),
-            config=types.GenerateContentConfig(
-                temperature=0,
-                response_mime_type="application/json",
-                response_schema=ModelEvaluation,
-            ),
-        )
-    except Exception:
-        raise EvaluationRejected("evaluation_failed") from None
+        return _complete_model_evaluation(client, model, prompt, schema)
+    except EvaluationRejected:
+        raise
+    except Exception as error:
+        return _try_fallback_models(client, model, prompt, schema, error)
+
+
+def _complete_model_evaluation(client, model: str, prompt: str, schema) -> ModelEvaluation:
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=_generation_config(model, schema),
+    )
     try:
         return coerce_model_evaluation(
             getattr(response, "parsed", None),
@@ -76,8 +164,73 @@ def request_model_evaluation(
         )
     except EvaluationRejected:
         raise
-    except Exception:
-        raise EvaluationRejected("evaluation_failed") from None
+    except Exception as error:
+        raise _rejected(error) from None
+
+
+def _generation_config(model: str, schema):
+    from google.genai import types
+
+    if model.startswith("gemini-2.5"):
+        thinking = types.ThinkingConfig(thinking_budget=0)
+    else:
+        thinking = types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel[GEMINI_THINKING_LEVEL],
+        )
+    return types.GenerateContentConfig(
+        temperature=0,
+        response_mime_type="application/json",
+        response_schema=schema,
+        thinking_config=thinking,
+    )
+
+
+def _try_fallback_models(client, model: str, prompt: str, schema, error: Exception) -> ModelEvaluation:
+    if not _should_switch_model(error):
+        raise _rejected(error) from None
+    last_error: Exception = error
+    for candidate in _fallback_models(model):
+        try:
+            return _complete_model_evaluation(client, candidate, prompt, schema)
+        except EvaluationRejected:
+            raise
+        except Exception as fallback_error:
+            last_error = fallback_error
+            if not _should_switch_model(fallback_error):
+                raise _rejected(fallback_error) from None
+    raise _rejected(last_error) from None
+
+
+def _fallback_models(model: str) -> tuple[str, ...]:
+    sequence: list[str] = []
+    for candidate in GEMINI_MODEL_FALLBACKS:
+        if candidate != model and candidate not in sequence:
+            sequence.append(candidate)
+    return tuple(sequence)
+
+
+def _should_switch_model(error: BaseException) -> bool:
+    return _is_resource_exhausted(error) or _is_not_found(error)
+
+
+def _is_resource_exhausted(error: BaseException) -> bool:
+    code = getattr(error, "code", None)
+    if code == 429:
+        return True
+    status = getattr(error, "status", None)
+    if isinstance(status, str) and "RESOURCE_EXHAUSTED" in status.upper():
+        return True
+    return "RESOURCE_EXHAUSTED" in str(error).upper()
+
+
+def _is_not_found(error: BaseException) -> bool:
+    code = getattr(error, "code", None)
+    if code == 404:
+        return True
+    status = getattr(error, "status", None)
+    if isinstance(status, str) and "NOT_FOUND" in status.upper():
+        return True
+    return "NOT_FOUND" in str(error).upper()
 
 
 def coerce_model_evaluation(parsed: object, text: object) -> ModelEvaluation:
@@ -88,17 +241,201 @@ def coerce_model_evaluation(parsed: object, text: object) -> ModelEvaluation:
             return ModelEvaluation.model_validate(parsed)
         if isinstance(text, str) and text.strip():
             return ModelEvaluation.model_validate_json(text)
-    except ValidationError:
-        raise EvaluationRejected("evaluation_failed") from None
-    raise EvaluationRejected("evaluation_failed")
+    except ValidationError as error:
+        raise _rejected(error) from None
+    raise EvaluationRejected("evaluation_failed", "ModelOutput", "schema_missing")
+
+
+def describe_failure(error: BaseException) -> tuple[str, str]:
+    error_type = type(error).__name__
+    if isinstance(error, ValidationError):
+        return error_type, _validation_detail(error)
+    code = getattr(error, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599:
+        return error_type, _http_detail(error, code)
+    if _is_timeout(error):
+        return error_type, "timeout"
+    if _is_network(error):
+        return error_type, "network"
+    if _mentions_schema(error):
+        return error_type, "schema"
+    return error_type, "unexpected"
+
+
+def collapse_repeated_hallucinations(segments: list[dict]) -> list[dict]:
+    collapsed: list[dict] = []
+    index = 0
+    while index < len(segments):
+        folded = _fold(str(segments[index].get("text", "")))
+        end = index + 1
+        while end < len(segments) and _fold(str(segments[end].get("text", ""))) == folded:
+            end += 1
+        run = end - index
+        if run >= 3 or (run >= 2 and _known_hallucination(folded)):
+            seen_labels: set[str] = set()
+            for segment in segments[index:end]:
+                label = segment.get("speakerLabel")
+                if label in seen_labels:
+                    continue
+                seen_labels.add(label)
+                collapsed.append(_prompt_segment(segment))
+        else:
+            collapsed.extend(_prompt_segment(segment) for segment in segments[index:end])
+        index = end
+    return collapsed
+
+
+def _response_model(question_count: int):
+    if question_count >= _COMPACT_QUESTION_COUNT:
+        return _CompactModelEvaluation
+    return ModelEvaluation
+
+
+def _gemini_timeout_ms() -> int:
+    seconds = settings.gemini_timeout_seconds
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
+        seconds = _DEFAULT_TIMEOUT_SECONDS
+    return seconds * 1000
+
+
+def _rejected(error: BaseException) -> EvaluationRejected:
+    error_type, error_detail = describe_failure(error)
+    return EvaluationRejected("evaluation_failed", error_type, error_detail)
+
+
+def _http_detail(error: BaseException, code: int) -> str:
+    status = _status_token(getattr(error, "status", None))
+    detail = f"HTTP_{code}_{status}" if status else f"HTTP_{code}"
+    if _mentions_schema(error):
+        detail = f"{detail}_schema"
+    return _log_token(detail)
+
+
+def _validation_detail(error: ValidationError) -> str:
+    parts: list[str] = []
+    for item in error.errors()[:3]:
+        location = item.get("loc", ())
+        loc = ".".join(str(part) for part in location if isinstance(part, (str, int)))
+        kind = str(item.get("type") or "schema")
+        parts.append(f"{loc}:{kind}" if loc else kind)
+    return _log_token("schema_" + "|".join(parts) if parts else "schema")
+
+
+def _is_timeout(error: BaseException) -> bool:
+    name = type(error).__name__.casefold()
+    if "timeout" in name:
+        return True
+    return any(token in _message_probe(error) for token in ("timed out", "timeout"))
+
+
+def _is_network(error: BaseException) -> bool:
+    name = type(error).__name__.casefold()
+    return any(token in name for token in ("connect", "connection", "protocol", "network", "transport"))
+
+
+def _mentions_schema(error: BaseException) -> bool:
+    name = type(error).__name__.casefold()
+    if any(token in name for token in ("validation", "schema", "json", "parse")):
+        return True
+    return any(token in _message_probe(error) for token in ("schema", "pydantic", "validation"))
+
+
+def _message_probe(error: BaseException) -> str:
+    text = _redact(str(error)[:300]).casefold()
+    return text
+
+
+def _status_token(value: object) -> str:
+    if not isinstance(value, str):
+        return ""
+    token = re.sub(r"[^A-Za-z0-9]+", "_", value).strip("_")
+    if not token or len(token) > 40:
+        return ""
+    return token.upper()
+
+
+def _log_token(value: str) -> str:
+    token = _DETAIL_SAFE.sub("_", _redact(value))
+    token = re.sub(r"_+", "_", token).strip("_.")
+    return token[:120] or "unexpected"
+
+
+def _redact(value: str) -> str:
+    key = settings.gemini_api_key.strip()
+    if key:
+        value = value.replace(key, "redacted")
+    return _API_KEY_SHAPE.sub("redacted", value)
+
+
+def _prompt_segment(segment: dict) -> dict:
+    text = segment.get("text")
+    if not isinstance(text, str):
+        return segment
+    shortened = _shorten_repeated_text(text)
+    if shortened != text and shortened in text:
+        return {**segment, "text": shortened}
+    return segment
+
+
+def _shorten_repeated_text(text: str) -> str:
+    shortened = text
+    clauses = _collapse_clauses(shortened)
+    if clauses != shortened and clauses and clauses in shortened:
+        shortened = clauses
+    tiled = _collapse_tiled_tokens(shortened)
+    if tiled != shortened and tiled and tiled in shortened:
+        return tiled
+    return shortened
+
+
+def _collapse_clauses(text: str) -> str:
+    parts = re.split(r"(?<=[.!?…])\s+", text.strip())
+    if len(parts) < 2:
+        return text
+    kept: list[str] = []
+    for part in parts:
+        if kept and _fold(part) == _fold(kept[-1]):
+            continue
+        kept.append(part)
+    if len(kept) == len(parts):
+        return text
+    return " ".join(kept)
+
+
+def _collapse_tiled_tokens(text: str) -> str:
+    tokens = text.split()
+    if len(tokens) < 4:
+        return text
+    for size in range(1, len(tokens) // 3 + 1):
+        if len(tokens) % size != 0:
+            continue
+        repeats = len(tokens) // size
+        if repeats < 3:
+            continue
+        piece = tokens[:size]
+        if tokens == piece * repeats:
+            return " ".join(piece)
+    return text
+
+
+def _known_hallucination(folded: str) -> bool:
+    return any(_fold(marker) in folded for marker in _HALLUCINATION_MARKERS)
+
+
+def _fold(text: str) -> str:
+    return " ".join(text.casefold().split()).replace("i̇", "i")
 
 
 def assess_model_output(
     model: ModelEvaluation,
     segments: list[dict],
     questions: list[dict],
+    confirmed_roles: dict[str, str] | None = None,
 ) -> Assessment:
-    roles = _roles_or_none(model, segments)
+    if _confirmed_map_supplied(confirmed_roles):
+        roles = _confirmed_roles_or_none(confirmed_roles, segments)
+    else:
+        roles = _roles_or_none(model, segments)
     if roles is None:
         return Assessment("role_review", None)
     items = _items(model, segments, questions)
@@ -113,6 +450,24 @@ def assess_model_output(
         status=evaluation_status(list(scored)),
     )
     return Assessment("ready", prepared)
+
+
+def log_role_resolution(
+    call_id: str,
+    task_id: str,
+    confirmed_roles: dict[str, str] | None,
+    unresolved: bool,
+    duration_ms: int,
+) -> None:
+    log_stage(
+        call_id,
+        "role_resolution",
+        event="end",
+        task_id=task_id,
+        duration_ms=duration_ms,
+        confirmed_role_map="present" if _confirmed_map_supplied(confirmed_roles) else "absent",
+        error_category="role_unresolved" if unresolved else None,
+    )
 
 
 def normalize_segments(raw: list[dict]) -> list[dict] | None:
@@ -170,6 +525,41 @@ def normalize_questions(raw: list[dict]) -> list[dict] | None:
         )
     cleaned.sort(key=lambda item: item["questionId"])
     return cleaned
+
+
+def confirmed_role_assignment(
+    raw: dict[str, str] | None,
+    segments: list[dict],
+) -> tuple[bool, dict[str, str] | None]:
+    if not _confirmed_map_supplied(raw):
+        return False, None
+    return True, _confirmed_roles_or_none(raw, segments)
+
+
+def _confirmed_map_supplied(raw: dict[str, str] | None) -> bool:
+    return isinstance(raw, dict) and len(raw) > 0
+
+
+def _confirmed_roles_or_none(
+    raw: dict[str, str] | None,
+    segments: list[dict],
+) -> dict[str, str] | None:
+    if not isinstance(raw, dict):
+        return None
+    expected = {segment["speakerLabel"] for segment in segments}
+    assigned: dict[str, str] = {}
+    for label, role in raw.items():
+        if not isinstance(label, str) or not isinstance(role, str):
+            return None
+        cleaned = label.strip()
+        if not cleaned or cleaned in assigned:
+            return None
+        assigned[cleaned] = role.strip()
+    if set(assigned) != expected:
+        return None
+    if set(assigned.values()) != {"Customer", "Representative"}:
+        return None
+    return {label: assigned[label] for label in sorted(assigned)}
 
 
 def _roles_or_none(model: ModelEvaluation, segments: list[dict]) -> dict[str, str] | None:

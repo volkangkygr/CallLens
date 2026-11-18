@@ -223,10 +223,36 @@ def fail_speech(work: TaskWork, category: str, message: str) -> str:
     return _fail(transaction)
 
 
+def retry_is_blocked(tasks: list[dict], now: datetime) -> bool:
+    return any(
+        item.get("state") == "Active"
+        and not is_stale_timestamp(item.get("lastUpdated"), now)
+        for item in tasks
+    )
+
+
+def choose_retry_task(tasks: list[dict], now: datetime) -> dict | None:
+    reusable = [
+        item
+        for item in tasks
+        if item.get("state") in {"Failed", "Pending"}
+        or (
+            item.get("state") == "Active"
+            and is_stale_timestamp(item.get("lastUpdated"), now)
+        )
+    ]
+    failed = [item for item in reusable if item.get("state") == "Failed"]
+    pool = failed or reusable
+    if not pool:
+        return None
+    return min(pool, key=enqueue_sort_value)
+
+
 def requeue_failed_call(company_id: str, call_id: str) -> dict[str, str | None]:
     database = get_firestore()
     call_ref = _call_ref(database, company_id, call_id)
     tasks = database.collection("processingTasks")
+    known_ids = _task_ids_for_call(tasks, company_id, call_id)
     transaction = database.transaction()
 
     @firestore.transactional
@@ -239,18 +265,23 @@ def requeue_failed_call(company_id: str, call_id: str) -> dict[str, str | None]:
             raise RetryNotAllowed("missing")
         if call.get("processingStatus") != "Failed":
             raise RetryNotAllowed("state")
-        matched = _tasks_for_call(transaction, tasks, company_id, call_id)
-        if any(item.get("state") in {"Pending", "Active"} for item in matched):
+        matched = _tasks_by_id(transaction, tasks, known_ids, company_id, call_id)
+        now = datetime.now(timezone.utc)
+        if retry_is_blocked(matched, now):
             raise RetryNotAllowed("busy")
+        primary = choose_retry_task(matched, now)
         revision = call.get("roleRevision")
         if not isinstance(revision, int):
             raise RetryNotAllowed("state")
         next_stage = next_stage_for_retry(call.get("processingStage"))
-        failed = [item for item in matched if item.get("state") == "Failed"]
-        others = [item for item in matched if item.get("state") not in {"Failed", "Invalidated"}]
+        others = [
+            item
+            for item in matched
+            if item.get("state") != "Invalidated"
+            and item.get("taskId") != (primary or {}).get("taskId")
+        ]
         stamp = firestore.SERVER_TIMESTAMP
-        if failed:
-            primary = min(failed, key=enqueue_sort_value)
+        if primary is not None:
             transaction.update(
                 tasks.document(str(primary["taskId"])),
                 {
@@ -263,18 +294,6 @@ def requeue_failed_call(company_id: str, call_id: str) -> dict[str, str | None]:
                     "lastUpdated": stamp,
                 },
             )
-            for extra in failed:
-                if extra["taskId"] == primary["taskId"]:
-                    continue
-                transaction.update(
-                    tasks.document(str(extra["taskId"])),
-                    {
-                        "state": "Invalidated",
-                        "ownerId": None,
-                        "errorCategory": "stale_task",
-                        "lastUpdated": stamp,
-                    },
-                )
         else:
             task_id = uuid4().hex
             transaction.set(
@@ -467,17 +486,58 @@ def _load_tasks(transaction: firestore.Transaction, query) -> list[dict]:
     return items
 
 
+def _task_ids_for_call(tasks, company_id: str, call_id: str) -> list[str]:
+    try:
+        snapshots = list(tasks.where(filter=FieldFilter("callId", "==", call_id)).stream())
+    except Exception as exc:
+        if type(exc).__name__ not in {"FailedPrecondition", "InvalidArgument"}:
+            raise
+        snapshots = [
+            snapshot
+            for snapshot in tasks.stream()
+            if (snapshot.to_dict() or {}).get("callId") == call_id
+        ]
+    identifiers: list[str] = []
+    for snapshot in snapshots:
+        data = snapshot.to_dict() or {}
+        if data.get("companyId") == company_id and data.get("callId") == call_id:
+            identifiers.append(snapshot.id)
+    return identifiers
+
+
+def _tasks_by_id(
+    transaction: firestore.Transaction,
+    tasks,
+    identifiers: list[str],
+    company_id: str,
+    call_id: str,
+) -> list[dict]:
+    matched: list[dict] = []
+    for task_id in identifiers:
+        snapshot = tasks.document(task_id).get(transaction=transaction)
+        if not snapshot.exists:
+            continue
+        data = snapshot.to_dict() or {}
+        if data.get("companyId") != company_id or data.get("callId") != call_id:
+            continue
+        data["taskId"] = snapshot.id
+        matched.append(data)
+    return matched
+
+
 def _tasks_for_call(
     transaction: firestore.Transaction,
     tasks,
     company_id: str,
     call_id: str,
 ) -> list[dict]:
-    matched: list[dict] = []
-    for item in _load_tasks(transaction, tasks.where(filter=FieldFilter("callId", "==", call_id))):
-        if item.get("companyId") == company_id:
-            matched.append(item)
-    return matched
+    return _tasks_by_id(
+        transaction,
+        tasks,
+        _task_ids_for_call(tasks, company_id, call_id),
+        company_id,
+        call_id,
+    )
 
 
 def _read_gate(work: TaskWork) -> str:

@@ -108,6 +108,8 @@ class RoleChangeTests(unittest.TestCase):
         roles = {"SPEAKER_00": "Representative", "SPEAKER_01": "Customer"}
         call = role_call_update(2, roles)
         self.assertEqual(call["roleRevision"], 2)
+        self.assertEqual(call["confirmedRoleMap"], roles)
+        self.assertEqual(call["speakerRoles"], roles)
         self.assertEqual(call["processingStatus"], "Pending")
         self.assertEqual(call["processingStage"], "evaluation")
         self.assertIsNone(call["currentScore"])

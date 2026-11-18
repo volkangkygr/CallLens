@@ -1,9 +1,9 @@
 # CallLens — Geliştirme Yol Haritası
 
-Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini izler. Bağlayıcı ayrıntı kökteki `.cursorrules` dosyasındadır. Bir faz, kendi senaryosu bir önceki fazın kaydettiği veriyi bozmadan gösterilebildiğinde biter.
+Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini izler. Bağlayıcı ayrıntı `.cursor/rules/` altındaki kural dosyalarındadır. Bir faz, kendi senaryosu bir önceki fazın kaydettiği veriyi bozmadan gösterilebildiğinde biter.
 
 ## Faz 0: Temel kurulum
-- [x] Kökte `.cursorrules`, `PLAN.md`, `PROGRESS.md`.
+- [x] `.cursor/rules/` (`01-general.mdc`, `02-backend.mdc`, `03-frontend.mdc`), `PLAN.md`, `PROGRESS.md`.
 - [x] Backend iskeleti: `api/`, `services/`, `repositories/`, `workers/`, `schemas/`, `core/`, sanal ortam, `requirements.txt`, `.env.example`, `GET /health`.
 - [x] Firebase Admin bağlantısı. `seed.py` Şirket A ve Şirket B ile test değerlendirici eşleşmelerini yazar. Belge kimliği, hesabın Firebase UID değeridir.
 - [x] `backend/storage/audio/` oluşturulur ve Git dışında kalır.
@@ -20,7 +20,7 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] `representativeId` şirket içinde çözülür. Kimlik varsa mevcut temsilci kullanılır. Yoksa girilen kimlik ve ad ile yeni kayıt açılır.
 - [x] Kabul, çağrı kaydını `Pending`, sesi `backend/storage/audio/{companyId}/{callId}.{ext}` ve `questionSnapshot` belgelerini yazar; ardından `processingTasks` kaydı açar. Yanıt, değerlendirme bitmeden döner.
 - [x] `GET /calls/{callId}/audio` yalnızca çağrının şirketi token’daki şirketse akıtır.
-- [x] Çağrı listesi ve yükleme formu. Rozetler `.cursorrules` içindeki durum eşlemesini kullanır.
+- [x] Çağrı listesi ve yükleme formu. Rozetler `.cursor/rules/03-frontend.mdc` içindeki durum eşlemesini kullanır.
 
 ## Faz 3: İş kuyruğu ve konuşma işleme (UC-04 adım 5–6, FR-06)
 - [x] Firestore transaction ile uygulama genelinde tek `Active` görev. İkinci çağrı `Pending` kalır. İşçi yeniden başlayınca yarım görevi aynı kilit kuralıyla sürdürür.
@@ -46,3 +46,11 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Performans servisi BR-06, BR-07 ve BR-08 ile yalnızca güncel `Final` değerlendirmeleri kullanır. Aynı tarihteki çağrılar ayrıdır. Sürümler ölçüt grafiğinde ayrıdır. Uygun veri yoksa ortalama 0 değil, `Gösterilecek veri yok` (Şekil 20).
 - [x] SC-01’den SC-11’e kadar senaryo testi. SC-08, Şirket A hesabıyla Şirket B çağrısı, sesi, yanıt düzeltmesi, performansı ve silmesini dener.
 - [x] M1 ölçümü: bellek, kuyruk süresi, aktif işlem süresi ve uçtan uca süre. On dakikalık kayıt hedefi NFR-10’daki 15 dakika ve %90 eşiğidir. Sayfa açılışı NFR-09’daki 3 saniye hedefiyle Chrome ve Safari’de bakılır.
+
+## Faz 7: Konuşma ayrımı ve değerlendirme kalitesi
+- [x] Kelime zaman damgası olan parça, Pyannote aralığında konuşmacı değişince bölünür. Kelimesiz parça en çok örtüşen konuşmacıya yazılır. Örtüşmeyen kelime en yakın aralığa 0,4 saniye içinde yapışır; daha uzak parça elenir. VAD `threshold=0.4`, `speech_pad_ms=600`, `min_silence_duration_ms=250`, `min_speech_duration_ms=150`.
+- [x] Pyannote `num_speakers=2`. MPS varsa diyarizasyon orada çalışır, hata olursa CPU’ya düşer. İkiden fazla etiket çıkarsa toplam süresi en yüksek iki konuşmacı kalır. Yalnızca tek konuşmacı `Failed` olur.
+- [x] Konuşma adımlarının süresi ve RSS değeri, transkript veya ses içeriği yazılmadan `callId` ile loglanır.
+- [x] ASR `mlx-whisper` ile kesit bazlıdır. Türkçe dil, `initial_prompt`, `temperature=0.0`, `condition_on_previous_text=True`, `compression_ratio_threshold=2.2` ve `no_speech_threshold=0.6` kullanılır. Aynı konuşmacı `0.85` saniyeye kadar birleşir; kesit en fazla `22` saniyedir. Tamponlu ikinci geçiş yalnızca boş veya `avg_logprob < -0.85` kesitte çalışır. Kelime zaman damgası ve `no_repeat_ngram_size` yoktur. Model `mlx-community/whisper-large-v3-turbo`; tepe RSS 2500 MB’ı aşarsa `mlx-community/whisper-large-v3-turbo-q4`. Aynı çağrıda iki model yüklenmez. Gemini değerlendirmesi `thinking_level=LOW` kullanır.
+- [x] Gemini `explanation` en fazla 15 kelimelik, kanıta dayalı tek Türkçe cümledir. Puan formülü değişmez.
+- [x] Aktif `roleRevision` için denetleyicinin onayladığı `confirmedRoleMap` varsa değerlendirme işçisi rol çıkarımını atlar ve bu rolleri kullanır. Çıkarım yalnızca harita yoksa çalışır (UC-06, SC-04).
