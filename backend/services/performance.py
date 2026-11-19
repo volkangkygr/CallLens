@@ -31,11 +31,18 @@ def build_performance(
         selected = [
             call for call in eligible if call.get("representativeId") == representative_id
         ]
+    company_csat = _csat_metrics(company_calls)
     return {
         "companyAverage": _average([_score(call) for call in eligible]),
         "companyEligibleCallCount": len(eligible),
+        "companyCsatAverage": company_csat["csatAverage"],
+        "companyCsatVoteCount": company_csat["csatVoteCount"],
+        "companyCsatRatedCallCount": company_csat["csatRatedCallCount"],
+        "companyCsatMismatchCount": company_csat["csatMismatchCount"],
         "selectedRepresentativeId": representative_id,
-        "representatives": _representative_rows(company_representatives, eligible),
+        "representatives": _representative_rows(
+            company_representatives, eligible, company_calls
+        ),
         "calls": _call_points(selected),
         "criteria": _criteria(selected),
     }
@@ -70,7 +77,11 @@ def _average(scores: list[float]) -> float | None:
     return sum(scores) / len(scores)
 
 
-def _representative_rows(representatives: list[dict], eligible: list[dict]) -> list[dict]:
+def _representative_rows(
+    representatives: list[dict],
+    eligible: list[dict],
+    company_calls: list[dict],
+) -> list[dict]:
     rows: list[dict] = []
     ordered = sorted(
         representatives,
@@ -84,15 +95,56 @@ def _representative_rows(representatives: list[dict], eligible: list[dict]) -> l
         owned = [
             call for call in eligible if call.get("representativeId") == representative_id
         ]
+        csat_calls = [
+            call
+            for call in company_calls
+            if call.get("representativeId") == representative_id
+        ]
         rows.append(
             {
                 "representativeId": representative_id,
                 "name": name,
                 "eligibleCallCount": len(owned),
                 "average": _average([_score(call) for call in owned]),
+                **_csat_metrics(csat_calls),
             }
         )
     return rows
+
+
+def _csat_metrics(calls: list[dict]) -> dict:
+    weighted = 0.0
+    votes = 0
+    rated = 0
+    mismatches = 0
+    for call in calls:
+        if call.get("processingStatus") == "Deleting":
+            continue
+        contribution = _csat_contribution(call)
+        if contribution is None:
+            continue
+        score, count, mismatch = contribution
+        weighted += score * count
+        votes += count
+        rated += 1
+        if mismatch:
+            mismatches += 1
+    return {
+        "csatAverage": None if votes == 0 else weighted / votes,
+        "csatVoteCount": votes,
+        "csatRatedCallCount": rated,
+        "csatMismatchCount": mismatches,
+    }
+
+
+def _csat_contribution(call: dict) -> tuple[float, int, bool] | None:
+    count = call.get("csatCount")
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        return None
+    score = call.get("csatScore")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        return None
+    return (float(score), count, call.get("csatMismatchFlag") is True)
 
 
 def _call_points(calls: list[dict]) -> list[dict]:

@@ -1,17 +1,32 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
+import { sameIdentity } from "./CallsPage";
 
 const EMPTY = "Gösterilecek veri yok";
+const CSAT_EMPTY = "Henüz yok";
+const POLL_MS = 15000;
+
+function formatOneDecimal(score) {
+  return score.toLocaleString("tr-TR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+}
 
 function formatScore(score) {
   if (typeof score !== "number" || Number.isNaN(score)) {
     return EMPTY;
   }
-  return score.toLocaleString("tr-TR", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
+  return formatOneDecimal(score);
+}
+
+function formatCsat(average, voteCount) {
+  if (typeof average !== "number" || Number.isNaN(average) || !voteCount) {
+    return CSAT_EMPTY;
+  }
+  const votes = voteCount === 1 ? "1 oy" : `${voteCount} oy`;
+  return `${formatOneDecimal(average)} / 5 (${votes})`;
 }
 
 function formatCallDate(value) {
@@ -28,37 +43,114 @@ export default function PerformancePage() {
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshRef = useRef(() => {});
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
-    const query = representativeId
-      ? `?representativeId=${encodeURIComponent(representativeId)}`
-      : "";
-    user
-      .getIdToken()
-      .then((token) => apiRequest(`/api/performance${query}`, { token }))
-      .then((body) => {
-        if (!active) {
-          return;
+    let requestId = 0;
+    let inFlight = false;
+    let timer = 0;
+
+    function performancePath(includeCriteria) {
+      const params = new URLSearchParams();
+      if (representativeId) {
+        params.set("representativeId", representativeId);
+      }
+      if (!includeCriteria) {
+        params.set("includeCriteria", "false");
+      }
+      const query = params.toString();
+      return query ? `/api/performance?${query}` : "/api/performance";
+    }
+
+    function load(includeCriteria, { showLoading = false, notifyError = false } = {}) {
+      if (inFlight && !showLoading && !notifyError) {
+        return Promise.resolve();
+      }
+      const id = ++requestId;
+      inFlight = true;
+      if (showLoading) {
+        setLoading(true);
+      }
+      return user
+        .getIdToken()
+        .then((token) => apiRequest(performancePath(includeCriteria), { token }))
+        .then((body) => {
+          if (!active || id !== requestId) {
+            return;
+          }
+          setPageError("");
+          setReport((current) => {
+            if (body.criteriaIncluded === false && current) {
+              return { ...body, criteria: current.criteria };
+            }
+            return body;
+          });
+        })
+        .catch((error) => {
+          if (!active || id !== requestId) {
+            return;
+          }
+          if (showLoading || notifyError) {
+            if (showLoading) {
+              setReport(null);
+            }
+            setPageError(error.message || "Performans yüklenemedi.");
+          }
+        })
+        .finally(() => {
+          if (id === requestId) {
+            inFlight = false;
+          }
+          if (active && showLoading) {
+            setLoading(false);
+          }
+        });
+    }
+
+    function stopPolling() {
+      window.clearInterval(timer);
+      timer = 0;
+    }
+
+    function startPolling() {
+      stopPolling();
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      timer = window.setInterval(() => {
+        if (document.visibilityState === "visible") {
+          load(false);
         }
-        setPageError("");
-        setReport(body);
-      })
-      .catch((error) => {
-        if (!active) {
-          return;
-        }
-        setReport(null);
-        setPageError(error.message || "Performans yüklenemedi.");
-      })
-      .finally(() => {
+      }, POLL_MS);
+    }
+
+    function onVisibility() {
+      if (document.visibilityState === "visible") {
+        load(true);
+        startPolling();
+        return;
+      }
+      stopPolling();
+    }
+
+    refreshRef.current = () => {
+      setRefreshing(true);
+      Promise.resolve(load(true, { notifyError: true })).finally(() => {
         if (active) {
-          setLoading(false);
+          setRefreshing(false);
         }
       });
+    };
+
+    load(true, { showLoading: true });
+    startPolling();
+    document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
+      stopPolling();
+      document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [user, representativeId]);
 
@@ -68,7 +160,17 @@ export default function PerformancePage() {
 
   return (
     <section>
-      <h1 className="text-2xl font-semibold">Performans</h1>
+      <div className="flex items-center justify-between gap-4">
+        <h1 className="text-2xl font-semibold">Performans</h1>
+        <button
+          type="button"
+          onClick={() => refreshRef.current()}
+          disabled={refreshing}
+          className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
+        >
+          Yenile
+        </button>
+      </div>
       <p className="mt-2 max-w-3xl text-sm text-slate-600">
         Ortalama ve ölçütler yalnızca kesin değerlendirmelerden hesaplanır. Aynı tarihteki çağrılar ayrı
         gösterilir. Bir sorunun farklı sürümleri birleştirilmez.
@@ -86,10 +188,16 @@ export default function PerformancePage() {
         <option value="">Tüm şirket</option>
         {(report?.representatives ?? []).map((item) => (
           <option key={item.representativeId} value={item.representativeId}>
-            {item.name} ({item.representativeId})
+            {sameIdentity(item.name, item.representativeId)
+              ? item.name
+              : `${item.name} (${item.representativeId})`}
           </option>
         ))}
       </select>
+      <p className="mt-2 max-w-3xl text-sm text-slate-600">
+        Seçim çağrı puanlarını ve ölçütleri daraltır. Karşılaştırma grafiği ve temsilci tablosu tüm şirketi
+        gösterir.
+      </p>
 
       {pageError ? (
         <p className="mt-4 text-sm text-red-700" role="alert">
@@ -102,22 +210,52 @@ export default function PerformancePage() {
         <div className="mt-6 flex flex-col gap-6">
           <section className="rounded-lg bg-white p-4 shadow-sm">
             <h2 className="text-lg font-semibold">Genel özet</h2>
-            <dl className="mt-3 grid gap-3 sm:grid-cols-2">
+            <dl className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
               <div>
                 <dt className="text-sm text-slate-500">Şirket ortalaması</dt>
                 <dd className="mt-1 text-xl font-semibold">{formatScore(report.companyAverage)}</dd>
                 <dd className="text-xs text-slate-500">
-                  {report.companyEligibleCallCount} uygun çağrı
+                  {report.companyEligibleCallCount} kesin değerlendirme
                 </dd>
+              </div>
+              <div>
+                <dt className="text-sm text-slate-500">Ortalama CSAT</dt>
+                <dd className="mt-1 text-xl font-semibold">
+                  {formatCsat(report.companyCsatAverage, report.companyCsatVoteCount)}
+                </dd>
+                <dd className="text-xs text-slate-500">
+                  {report.companyCsatRatedCallCount ?? 0} oylu çağrı
+                </dd>
+              </div>
+              <div>
+                <dt className="text-sm text-slate-500">Rubrik–CSAT uyumsuzluğu</dt>
+                <dd className="mt-1 text-xl font-semibold">{report.companyCsatMismatchCount ?? 0}</dd>
+                <dd className="text-xs text-slate-500">uyumsuz çağrı</dd>
               </div>
               {selected ? (
                 <div>
                   <dt className="text-sm text-slate-500">Seçili temsilci ortalaması</dt>
                   <dd className="mt-1 text-xl font-semibold">{formatScore(selected.average)}</dd>
-                  <dd className="text-xs text-slate-500">{selected.eligibleCallCount} uygun çağrı</dd>
+                  <dd className="text-xs text-slate-500">{selected.eligibleCallCount} kesin değerlendirme</dd>
+                  <dd className="mt-2 text-sm text-slate-700">
+                    CSAT: {formatCsat(selected.csatAverage, selected.csatVoteCount)}
+                  </dd>
                 </div>
               ) : null}
             </dl>
+          </section>
+
+          <section className="rounded-lg bg-white p-4 shadow-sm">
+            <h2 className="text-lg font-semibold">Şirket karşılaştırması</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Siyah çubuk rubrik ortalamasıdır, 0–100. Mavi çubuk müşteri yıldızını aynı yüksekliğe gerer. Gerçek
+              yıldız tabloda ve çubuk etiketindedir.
+            </p>
+            {report.representatives.length === 0 ? (
+              <p className="mt-3 text-slate-600">{EMPTY}</p>
+            ) : (
+              <ComparisonChart representatives={report.representatives} selectedId={representativeId} />
+            )}
           </section>
 
           <section className="rounded-lg bg-white p-4 shadow-sm">
@@ -131,7 +269,9 @@ export default function PerformancePage() {
                     <tr>
                       <th className="py-2 pr-4 font-medium">Temsilci</th>
                       <th className="py-2 pr-4 font-medium">Uygun çağrı</th>
-                      <th className="py-2 font-medium">Ortalama</th>
+                      <th className="py-2 pr-4 font-medium">Ortalama</th>
+                      <th className="py-2 pr-4 font-medium">Ort. CSAT</th>
+                      <th className="py-2 font-medium">Uyumsuzluk</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -139,12 +279,16 @@ export default function PerformancePage() {
                       <tr key={item.representativeId} className="border-b border-slate-100 last:border-0">
                         <td className="py-2 pr-4">
                           {item.name}
-                          <span className="mt-0.5 block text-xs text-slate-500">
-                            {item.representativeId}
-                          </span>
+                          {sameIdentity(item.name, item.representativeId) ? null : (
+                            <span className="mt-0.5 block text-xs text-slate-500">
+                              {item.representativeId}
+                            </span>
+                          )}
                         </td>
                         <td className="py-2 pr-4">{item.eligibleCallCount}</td>
-                        <td className="py-2">{formatScore(item.average)}</td>
+                        <td className="py-2 pr-4">{formatScore(item.average)}</td>
+                        <td className="py-2 pr-4">{formatCsat(item.csatAverage, item.csatVoteCount)}</td>
+                        <td className="py-2">{item.csatMismatchCount ?? 0}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -173,6 +317,123 @@ export default function PerformancePage() {
         </div>
       ) : null}
     </section>
+  );
+}
+
+function ComparisonChart({ representatives, selectedId }) {
+  const width = Math.max(640, representatives.length * 140);
+  const height = 280;
+  const padLeft = 36;
+  const padRight = 16;
+  const padTop = 16;
+  const padBottom = 72;
+  const plotHeight = height - padTop - padBottom;
+  const plotWidth = width - padLeft - padRight;
+  const groupWidth = plotWidth / representatives.length;
+  const barWidth = Math.min(28, groupWidth * 0.28);
+  const baseline = padTop + plotHeight;
+
+  function barHeight(value) {
+    const clamped = Math.max(0, Math.min(100, value));
+    return (clamped / 100) * plotHeight;
+  }
+
+  return (
+    <div className="mt-3 overflow-x-auto">
+      <div className="mb-2 flex gap-4 text-sm text-slate-700">
+        <span className="flex items-center gap-2">
+          <span className="inline-block h-3 w-3 bg-slate-900" />
+          Rubrik ortalaması
+        </span>
+        <span className="flex items-center gap-2">
+          <span className="inline-block h-3 w-3 bg-sky-700" />
+          CSAT ortalaması
+        </span>
+      </div>
+      <svg
+        role="img"
+        aria-label="Şirketteki temsilcilerin rubrik ve CSAT ortalamaları"
+        width={width}
+        height={height}
+        className="text-slate-700"
+      >
+        <line x1={padLeft} y1={padTop} x2={padLeft} y2={baseline} stroke="currentColor" />
+        <line x1={padLeft} y1={baseline} x2={width - padRight} y2={baseline} stroke="currentColor" />
+        <text x={4} y={padTop + 4} fontSize="11">
+          100
+        </text>
+        <text x={12} y={baseline} fontSize="11">
+          0
+        </text>
+        {representatives.map((item, index) => {
+          const groupX = padLeft + groupWidth * index;
+          const center = groupX + groupWidth / 2;
+          const rubricHeight =
+            typeof item.average === "number" ? barHeight(item.average) : 0;
+          const csatScale =
+            typeof item.csatAverage === "number" ? (item.csatAverage / 5) * 100 : null;
+          const csatHeight = csatScale === null ? 0 : barHeight(csatScale);
+          const rubricLabel = formatScore(item.average);
+          const csatLabel = formatCsat(item.csatAverage, item.csatVoteCount);
+          const hasScore = typeof item.average === "number" || typeof item.csatAverage === "number";
+          const showId = !sameIdentity(item.name, item.representativeId);
+          const selected = item.representativeId === selectedId;
+          return (
+            <g key={item.representativeId}>
+              {selected ? (
+                <rect
+                  x={groupX + 4}
+                  y={padTop}
+                  width={Math.max(0, groupWidth - 8)}
+                  height={plotHeight}
+                  fill="none"
+                  stroke="#0f172a"
+                  strokeWidth="2"
+                />
+              ) : null}
+              <rect x={groupX} y={padTop} width={groupWidth} height={plotHeight} fill="transparent">
+                <title>{`${item.name}: rubrik ${rubricLabel}; CSAT ${csatLabel}`}</title>
+              </rect>
+              {typeof item.average === "number" ? (
+                <rect
+                  x={center - barWidth - 2}
+                  y={baseline - rubricHeight}
+                  width={barWidth}
+                  height={rubricHeight}
+                  fill="#0f172a"
+                >
+                  <title>{`Rubrik: ${rubricLabel}`}</title>
+                </rect>
+              ) : null}
+              {csatScale !== null ? (
+                <rect
+                  x={center + 2}
+                  y={baseline - csatHeight}
+                  width={barWidth}
+                  height={csatHeight}
+                  fill="#0369a1"
+                >
+                  <title>{`CSAT: ${csatLabel}`}</title>
+                </rect>
+              ) : null}
+              <text x={center} y={height - 40} fontSize="11" textAnchor="middle">
+                {item.name}
+              </text>
+              {showId ? (
+                <text x={center} y={height - 26} fontSize="11" textAnchor="middle">
+                  {item.representativeId}
+                </text>
+              ) : null}
+              {hasScore ? null : (
+                <text x={center} y={showId ? height - 12 : height - 24} fontSize="11" textAnchor="middle">
+                  {CSAT_EMPTY}
+                </text>
+              )}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 }
 

@@ -6,6 +6,17 @@ class RepresentativeResponse(BaseModel):
     name: str
 
 
+class CallSummaryResponse(BaseModel):
+    callId: str
+    processingStatus: str
+    processingStage: str | None = None
+    evaluationStatus: str | None = None
+    currentScore: float | None = None
+    csatScore: float | None = None
+    csatCount: int = 0
+    csatMismatchFlag: bool = False
+
+
 class CallResponse(BaseModel):
     callId: str
     representativeId: str

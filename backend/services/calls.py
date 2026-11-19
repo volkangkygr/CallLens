@@ -11,6 +11,7 @@ from repositories.calls import (
     commit_accepted_call,
     get_call_record,
     list_call_records,
+    read_call_summary,
 )
 from repositories.tasks import RetryNotAllowed, requeue_failed_call
 from repositories.questions import list_question_records
@@ -20,7 +21,7 @@ from repositories.representatives import (
     resolve_representative_name,
     upload_representative_status,
 )
-from schemas.calls import CallResponse, RepresentativeResponse
+from schemas.calls import CallResponse, CallSummaryResponse, RepresentativeResponse
 from services.audio_files import (
     UploadRejected,
     absolute_audio_path,
@@ -29,6 +30,8 @@ from services.audio_files import (
     relative_audio_path,
     resolve_stored_audio,
 )
+from workers.wake import request_worker_wake
+
 MSG_DATE = "Çağrı tarihi gerekli."
 MSG_DATE_INVALID = "Geçerli bir çağrı tarihi girin."
 MSG_REPRESENTATIVE = "Aktif bir temsilci seçin."
@@ -83,12 +86,14 @@ def list_representatives(company_id: str) -> list[RepresentativeResponse]:
     ]
 
 
-def list_calls(company_id: str) -> list[CallResponse]:
-    names = {
-        item.representativeId: item.name for item in list_representatives(company_id)
-    }
+def list_calls(company_id: str, *, summary: bool = False) -> list[CallResponse]:
+    names = {}
+    if not summary:
+        names = {
+            item.representativeId: item.name for item in list_representatives(company_id)
+        }
     calls: list[CallResponse] = []
-    for item in list_call_records(company_id):
+    for item in list_call_records(company_id, include_overlay=not summary):
         representative_id = item["representativeId"]
         if not isinstance(representative_id, str):
             continue
@@ -108,6 +113,13 @@ def list_calls(company_id: str) -> list[CallResponse]:
             )
         )
     return calls
+
+
+def get_call_summary(company_id: str, call_id: str) -> CallSummaryResponse:
+    summary = read_call_summary(company_id, call_id)
+    if summary is None:
+        raise CallNotFoundError
+    return CallSummaryResponse.model_validate(summary)
 
 
 def parse_upload_fields(
@@ -173,6 +185,7 @@ def store_upload(prepared: PreparedUpload, temp_path: Path) -> CallResponse:
     except Exception:
         final_path.unlink(missing_ok=True)
         raise
+    request_worker_wake()
     return CallResponse.model_validate(saved)
 
 
@@ -196,6 +209,7 @@ def retry_failed_call(company_id: str, call_id: str) -> CallResponse:
         record_name = None
     else:
         record_name = existing.get("name")
+    request_worker_wake()
     return CallResponse.model_validate(
         {
             **saved,

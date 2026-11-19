@@ -3,7 +3,7 @@ from repositories.evaluations import evaluation_id_for
 from repositories.representatives import list_representative_records
 
 
-def load_company_performance(company_id: str) -> dict:
+def load_company_performance(company_id: str, *, include_criteria: bool = True) -> dict:
     database = get_firestore()
     company = database.collection("companies").document(company_id)
     representatives = []
@@ -34,10 +34,31 @@ def load_company_performance(company_id: str) -> dict:
                 "callDate": call_date,
                 "processingStatus": status,
                 "roleRevision": revision,
-                "evaluation": _current_evaluation(document.reference, revision),
+                "evaluation": (
+                    _current_evaluation(document.reference, revision)
+                    if include_criteria
+                    else _evaluation_from_call(data, revision)
+                ),
+                **_csat_fields(data),
             }
         )
-    return {"representatives": representatives, "calls": calls}
+    return {
+        "representatives": representatives,
+        "calls": calls,
+        "criteriaIncluded": include_criteria,
+    }
+
+
+def _evaluation_from_call(data: dict, revision: int) -> dict | None:
+    status = data.get("evaluationStatus")
+    if status not in {"Provisional", "Final"}:
+        return None
+    return {
+        "roleRevision": revision,
+        "status": status,
+        "currentScore": _score(data.get("currentScore")),
+        "items": [],
+    }
 
 
 def _current_evaluation(call_ref, revision: int) -> dict | None:
@@ -80,6 +101,22 @@ def _items(evaluation_ref) -> list[dict]:
             }
         )
     return items
+
+
+def _csat_fields(data: dict) -> dict:
+    count = data.get("csatCount")
+    if isinstance(count, bool) or not isinstance(count, int) or count < 0:
+        count = 0
+    score = data.get("csatScore")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        score = None
+    else:
+        score = float(score)
+    return {
+        "csatScore": score,
+        "csatCount": count,
+        "csatMismatchFlag": data.get("csatMismatchFlag") is True,
+    }
 
 
 def _score(value: object) -> float | None:

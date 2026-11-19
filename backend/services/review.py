@@ -17,6 +17,7 @@ from schemas.review import (
 )
 from services.calls import CallNotFoundError
 from services.review_rules import OverrideReasonTooLong, clean_override_reason
+from workers.wake import request_worker_wake
 
 MSG_REASON_LONG = "Düzeltme gerekçesi en fazla 300 karakter olabilir."
 MSG_NO_EVALUATION = "Değerlendirme bulunamadı."
@@ -99,6 +100,7 @@ def save_roles(company_id: str, call_id: str, body: RolesWrite) -> CallDetailRes
         commit_role_change(company_id, call_id, assignments)
     except ReviewStoreError as error:
         _raise_store(error)
+    request_worker_wake()
     return get_call_detail(company_id, call_id)
 
 

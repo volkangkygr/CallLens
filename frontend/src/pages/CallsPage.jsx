@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
 
@@ -21,6 +21,12 @@ export function callBadge(call) {
     return null;
   }
   return STATUS_BADGES[call.processingStatus] ?? null;
+}
+
+export function sameIdentity(name, id) {
+  const label = typeof name === "string" ? name.trim() : "";
+  const key = typeof id === "string" ? id.trim() : "";
+  return label !== "" && label === key;
 }
 
 export function scoreLabel(score) {
@@ -68,9 +74,7 @@ export function MismatchBadge({ call }) {
   );
 }
 
-function needsStatusPoll(call) {
-  return call.processingStatus === "Processing" || call.processingStatus === "Pending";
-}
+const POLL_MS = 15000;
 
 export default function CallsPage() {
   const { user } = useOutletContext();
@@ -80,10 +84,12 @@ export default function CallsPage() {
   const [pageError, setPageError] = useState("");
   const [retryingId, setRetryingId] = useState("");
   const [deletingId, setDeletingId] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
 
-  const loadCalls = useCallback(async ({ keepError = false } = {}) => {
+  const loadCalls = useCallback(async ({ summary = false, keepError = false } = {}) => {
     const token = await user.getIdToken();
-    const items = await apiRequest("/api/calls", { token });
+    const path = summary ? "/api/calls?summary=true" : "/api/calls";
+    const items = await apiRequest(path, { token });
     if (!keepError) {
       setPageError("");
     }
@@ -114,16 +120,41 @@ export default function CallsPage() {
   }, [loadCalls]);
 
   useEffect(() => {
-    if (!calls.some(needsStatusPoll)) {
-      return undefined;
-    }
+    let active = true;
     const timer = setInterval(() => {
+      if (!active || document.visibilityState !== "visible") {
+        return;
+      }
+      loadCalls({ summary: true }).catch(() => {});
+    }, POLL_MS);
+
+    function onVisibility() {
+      if (!active || document.visibilityState !== "visible") {
+        return;
+      }
       loadCalls().catch((error) => {
         setPageError(error.message || "Çağrılar yüklenemedi.");
       });
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [calls, loadCalls]);
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [loadCalls]);
+
+  async function refreshCalls() {
+    setRefreshing(true);
+    try {
+      await loadCalls();
+    } catch (error) {
+      setPageError(error.message || "Çağrılar yüklenemedi.");
+    } finally {
+      setRefreshing(false);
+    }
+  }
 
   async function resumeDelete(callId) {
     setDeletingId(callId);
@@ -157,12 +188,22 @@ export default function CallsPage() {
     <section>
       <div className="flex items-center justify-between gap-4">
         <h1 className="text-2xl font-semibold">Çağrılar</h1>
-        <Link
-          to="/calls/upload"
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white"
-        >
-          Çağrı Yükle
-        </Link>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={refreshCalls}
+            disabled={refreshing}
+            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
+          >
+            Yenile
+          </button>
+          <Link
+            to="/calls/upload"
+            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white"
+          >
+            Çağrı Yükle
+          </Link>
+        </div>
       </div>
 
       {pageError ? (
@@ -206,9 +247,11 @@ export default function CallsPage() {
                     </td>
                     <td className="px-4 py-3 text-slate-800">
                       {call.representativeName}
-                      <span className="mt-0.5 block text-xs text-slate-500">
-                        {call.representativeId}
-                      </span>
+                      {sameIdentity(call.representativeName, call.representativeId) ? null : (
+                        <span className="mt-0.5 block text-xs text-slate-500">
+                          {call.representativeId}
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-slate-700">{formatCallDate(call.callDate)}</td>
                     <td className="px-4 py-3">

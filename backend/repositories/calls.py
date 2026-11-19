@@ -191,7 +191,7 @@ def commit_accepted_call(
     }
 
 
-def list_call_records(company_id: str) -> list[dict]:
+def list_call_records(company_id: str, *, include_overlay: bool = True) -> list[dict]:
     database = get_firestore()
     documents = (
         database.collection("companies")
@@ -225,7 +225,12 @@ def list_call_records(company_id: str) -> list[dict]:
         needs_original = _number(data.get("originalScore")) is None
         needs_flag = not isinstance(data.get("isManuallyOverridden"), bool)
         revision = data.get("roleRevision")
-        if status == "Completed" and isinstance(revision, int) and not isinstance(revision, bool):
+        if (
+            include_overlay
+            and status == "Completed"
+            and isinstance(revision, int)
+            and not isinstance(revision, bool)
+        ):
             if needs_original or needs_flag:
                 derived_original, derived_overridden = _evaluation_overlay(document.reference, revision)
         overlay = call_list_overlay(data, derived_original, derived_overridden)
@@ -275,6 +280,45 @@ def _evaluation_overlay(call_ref, revision: int) -> tuple[float | None, bool]:
             overridden = True
             break
     return _number(data.get("originalScore")), overridden
+
+
+def read_call_summary(company_id: str, call_id: str) -> dict | None:
+    database = get_firestore()
+    document = (
+        database.collection("companies")
+        .document(company_id)
+        .collection("calls")
+        .document(call_id)
+        .get()
+    )
+    if not document.exists:
+        return None
+    data = document.to_dict() or {}
+    if data.get("companyId") != company_id or data.get("processingStatus") == "Deleting":
+        return None
+    status = data.get("processingStatus")
+    if not isinstance(status, str):
+        return None
+    stage = data.get("processingStage")
+    evaluation_status = data.get("evaluationStatus")
+    if evaluation_status not in {"Provisional", "Final"}:
+        evaluation_status = None
+    score = data.get("currentScore")
+    if isinstance(score, bool) or not isinstance(score, (int, float)):
+        current_score = None
+    else:
+        current_score = float(score)
+    view = csat_view(data)
+    return {
+        "callId": call_id,
+        "processingStatus": status,
+        "processingStage": stage if isinstance(stage, str) and stage else None,
+        "evaluationStatus": evaluation_status,
+        "currentScore": current_score,
+        "csatScore": view["csatScore"],
+        "csatCount": view["csatCount"],
+        "csatMismatchFlag": view["csatMismatchFlag"],
+    }
 
 
 def get_call_record(company_id: str, call_id: str) -> dict[str, str] | None:

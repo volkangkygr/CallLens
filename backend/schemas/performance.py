@@ -6,6 +6,10 @@ class PerformanceRepresentative(BaseModel):
     name: str
     eligibleCallCount: int
     average: float | None = None
+    csatAverage: float | None = None
+    csatVoteCount: int = 0
+    csatRatedCallCount: int = 0
+    csatMismatchCount: int = 0
 
 
 class PerformanceCallPoint(BaseModel):
@@ -25,7 +29,12 @@ class PerformanceCriterion(BaseModel):
 class PerformanceResponse(BaseModel):
     companyAverage: float | None = None
     companyEligibleCallCount: int
+    companyCsatAverage: float | None = None
+    companyCsatVoteCount: int = 0
+    companyCsatRatedCallCount: int = 0
+    companyCsatMismatchCount: int = 0
     selectedRepresentativeId: str | None = None
     representatives: list[PerformanceRepresentative]
     calls: list[PerformanceCallPoint]
     criteria: list[PerformanceCriterion]
+    criteriaIncluded: bool = True

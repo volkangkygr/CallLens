@@ -25,6 +25,9 @@ def call(
     role_revision=1,
     evaluation_revision=1,
     company_id="sirket-a",
+    csat_score=None,
+    csat_count=None,
+    csat_mismatch=None,
 ):
     evaluation = None
     if evaluation_status is not None:
@@ -34,7 +37,7 @@ def call(
             "currentScore": score,
             "items": items,
         }
-    return {
+    payload = {
         "companyId": company_id,
         "callId": call_id,
         "representativeId": representative_id,
@@ -43,6 +46,13 @@ def call(
         "roleRevision": role_revision,
         "evaluation": evaluation,
     }
+    if csat_score is not None:
+        payload["csatScore"] = csat_score
+    if csat_count is not None:
+        payload["csatCount"] = csat_count
+    if csat_mismatch is not None:
+        payload["csatMismatchFlag"] = csat_mismatch
+    return payload
 
 
 def representative(representative_id, name, company_id="sirket-a"):
@@ -196,6 +206,189 @@ class EligibilityTests(unittest.TestCase):
             build_performance("sirket-a", calls, representatives, "B-01")
 
 
+class CsatMetricTests(unittest.TestCase):
+    def test_vote_weighted_average_stays_outside_the_rubric(self):
+        calls = [
+            call(
+                "C-001",
+                "T-01",
+                "2026-11-01",
+                100,
+                [item("S-001", 1, "Yes")],
+                csat_score=5,
+                csat_count=1,
+            ),
+            call(
+                "C-002",
+                "T-01",
+                "2026-11-02",
+                0,
+                [item("S-001", 1, "No")],
+                csat_score=1,
+                csat_count=3,
+            ),
+            call(
+                "C-003",
+                "T-01",
+                "2026-11-03",
+                40,
+                [item("S-001", 1, "No")],
+                evaluation_status="Provisional",
+                csat_score=5,
+                csat_count=1,
+            ),
+        ]
+        report = build_performance("sirket-a", calls, REPS, None)
+        self.assertEqual(report["companyAverage"], 50)
+        self.assertEqual(report["companyEligibleCallCount"], 2)
+        self.assertEqual(report["companyCsatAverage"], 2.6)
+        self.assertEqual(report["companyCsatVoteCount"], 5)
+        self.assertEqual(report["companyCsatRatedCallCount"], 3)
+        row = report["representatives"][0]
+        self.assertEqual(row["representativeId"], "T-01")
+        self.assertEqual(row["average"], 50)
+        self.assertEqual(row["csatAverage"], 2.6)
+        self.assertEqual(row["csatVoteCount"], 5)
+        self.assertEqual(row["csatRatedCallCount"], 3)
+        filtered = build_performance("sirket-a", calls, REPS, "T-02")
+        self.assertEqual(filtered["companyCsatAverage"], 2.6)
+        self.assertEqual(filtered["companyAverage"], 50)
+
+    def test_representative_without_votes_has_no_csat_average(self):
+        calls = [
+            call(
+                "C-001",
+                "T-01",
+                "2026-11-01",
+                80,
+                [item("S-001", 1, "Yes")],
+                csat_score=4,
+                csat_count=2,
+            ),
+            call("C-002", "T-02", "2026-11-01", 60, [item("S-001", 1, "Yes")]),
+        ]
+        report = build_performance("sirket-a", calls, REPS, None)
+        rows = {row["representativeId"]: row for row in report["representatives"]}
+        self.assertIsNone(rows["T-02"]["csatAverage"])
+        self.assertEqual(rows["T-02"]["csatVoteCount"], 0)
+        self.assertEqual(rows["T-02"]["csatRatedCallCount"], 0)
+        self.assertEqual(rows["T-02"]["csatMismatchCount"], 0)
+        self.assertEqual(rows["T-02"]["average"], 60)
+        self.assertEqual(rows["T-01"]["csatAverage"], 4)
+
+    def test_deleting_call_is_left_out_of_csat(self):
+        calls = [
+            call(
+                "C-001",
+                "T-01",
+                "2026-11-01",
+                80,
+                [item("S-001", 1, "Yes")],
+                csat_score=5,
+                csat_count=2,
+            ),
+            call(
+                "C-002",
+                "T-01",
+                "2026-11-02",
+                0,
+                [item("S-001", 1, "No")],
+                status="Deleting",
+                csat_score=1,
+                csat_count=10,
+                csat_mismatch=True,
+            ),
+        ]
+        report = build_performance("sirket-a", calls, REPS, None)
+        self.assertEqual(report["companyAverage"], 80)
+        self.assertEqual(report["companyCsatAverage"], 5)
+        self.assertEqual(report["companyCsatVoteCount"], 2)
+        self.assertEqual(report["companyCsatRatedCallCount"], 1)
+        self.assertEqual(report["companyCsatMismatchCount"], 0)
+        self.assertEqual(report["representatives"][0]["csatVoteCount"], 2)
+        self.assertEqual(report["representatives"][0]["csatMismatchCount"], 0)
+
+    def test_mismatch_count_ignores_missing_and_false_flags(self):
+        calls = [
+            call(
+                "C-001",
+                "T-01",
+                "2026-11-01",
+                90,
+                [item("S-001", 1, "Yes")],
+                csat_score=1,
+                csat_count=1,
+                csat_mismatch=True,
+            ),
+            call(
+                "C-002",
+                "T-01",
+                "2026-11-02",
+                90,
+                [item("S-001", 1, "Yes")],
+                csat_score=5,
+                csat_count=1,
+                csat_mismatch=False,
+            ),
+            call(
+                "C-003",
+                "T-02",
+                "2026-11-02",
+                40,
+                [item("S-001", 1, "No")],
+                csat_score=2,
+                csat_count=2,
+            ),
+        ]
+        report = build_performance("sirket-a", calls, REPS, None)
+        rows = {row["representativeId"]: row for row in report["representatives"]}
+        self.assertEqual(rows["T-01"]["csatMismatchCount"], 1)
+        self.assertEqual(rows["T-01"]["csatRatedCallCount"], 2)
+        self.assertEqual(rows["T-01"]["csatAverage"], 3)
+        self.assertEqual(rows["T-02"]["csatMismatchCount"], 0)
+        self.assertEqual(rows["T-02"]["csatVoteCount"], 2)
+        self.assertEqual(report["companyCsatMismatchCount"], 1)
+
+    def test_legacy_call_without_csat_fields_stays_unrated(self):
+        legacy = call("C-001", "T-01", "2026-11-01", 80, [item("S-001", 1, "Yes")])
+        broken = call("C-002", "T-01", "2026-11-02", 100, [item("S-001", 1, "Yes")])
+        broken["csatCount"] = True
+        broken["csatScore"] = True
+        broken["csatMismatchFlag"] = "yes"
+        counted_without_score = call(
+            "C-003",
+            "T-01",
+            "2026-11-03",
+            100,
+            [item("S-001", 1, "Yes")],
+            csat_count=4,
+        )
+        other_company = call(
+            "C-009",
+            "B-01",
+            "2026-11-01",
+            0,
+            [item("S-001", 1, "No")],
+            company_id="sirket-b",
+            csat_score=1,
+            csat_count=9,
+            csat_mismatch=True,
+        )
+        report = build_performance(
+            "sirket-a",
+            [legacy, broken, counted_without_score, other_company],
+            REPS + [representative("B-01", "Diğer", "sirket-b")],
+            None,
+        )
+        self.assertEqual(report["companyAverage"], 280 / 3)
+        self.assertIsNone(report["companyCsatAverage"])
+        self.assertEqual(report["companyCsatVoteCount"], 0)
+        self.assertEqual(report["companyCsatRatedCallCount"], 0)
+        self.assertEqual(report["companyCsatMismatchCount"], 0)
+        self.assertIsNone(report["representatives"][0]["csatAverage"])
+        self.assertEqual(report["representatives"][0]["csatVoteCount"], 0)
+
+
 class TimingTests(unittest.TestCase):
     def test_queue_active_and_end_to_end_are_separate(self):
         accepted = datetime(2026, 11, 15, 10, 0, tzinfo=timezone.utc)
@@ -211,3 +404,37 @@ class TimingTests(unittest.TestCase):
         finished = datetime(2026, 11, 15, 10, 5, tzinfo=timezone.utc)
         durations = processing_durations(accepted, None, finished)
         self.assertEqual(durations, {"endToEndSeconds": 300})
+
+
+class CallDocumentSummaryTests(unittest.TestCase):
+    def test_final_score_on_the_call_document_stays_eligible_without_items(self):
+        from repositories.performance import _evaluation_from_call
+
+        evaluation = _evaluation_from_call(
+            {"evaluationStatus": "Final", "currentScore": 80},
+            1,
+        )
+        report = build_performance(
+            "sirket-a",
+            [
+                {
+                    "companyId": "sirket-a",
+                    "callId": "C-001",
+                    "representativeId": "T-01",
+                    "callDate": "2026-11-01",
+                    "processingStatus": "Completed",
+                    "roleRevision": 1,
+                    "evaluation": evaluation,
+                }
+            ],
+            REPS,
+            None,
+        )
+        self.assertEqual(report["companyAverage"], 80)
+        self.assertEqual(report["criteria"], [])
+        self.assertIsNone(_evaluation_from_call({}, 1))
+        self.assertIsNone(
+            _evaluation_from_call({"evaluationStatus": "Final", "currentScore": True}, 1)[
+                "currentScore"
+            ]
+        )

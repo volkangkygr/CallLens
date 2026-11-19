@@ -6,7 +6,7 @@ from fastapi.responses import FileResponse
 
 from api.deps import get_current_reviewer
 from schemas.auth import MeResponse
-from schemas.calls import CallResponse
+from schemas.calls import CallResponse, CallSummaryResponse
 from schemas.csat import CsatLinkResponse
 from schemas.review import CallDetailResponse, DecisionWrite, NoteWrite, RevertWrite, RolesWrite
 from services.audio_files import MSG_FILE, UploadRejected, copy_limited, inspect_audio
@@ -16,6 +16,7 @@ from services.calls import (
     AudioMissingError,
     CallNotFoundError,
     RetryRejected,
+    get_call_summary,
     list_calls,
     new_incoming_path,
     open_call_audio,
@@ -44,10 +45,11 @@ _UNAVAILABLE = "İşlem tamamlanamadı. Lütfen tekrar deneyin."
 
 @router.get("", response_model=list[CallResponse])
 async def get_calls(
+    summary: bool = False,
     reviewer: MeResponse = Depends(get_current_reviewer),
 ) -> list[CallResponse]:
     try:
-        return list_calls(reviewer.companyId)
+        return list_calls(reviewer.companyId, summary=summary)
     except Exception:
         logger.error("errorCategory=call_list_failed")
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
@@ -150,6 +152,20 @@ async def delete_csat(
         raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
     except Exception:
         logger.error("callId=%s stage=csat event=reset_failed errorCategory=csat_reset_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.get("/{call_id}/summary", response_model=CallSummaryResponse)
+async def get_call_pulse(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallSummaryResponse:
+    try:
+        return get_call_summary(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except Exception:
+        logger.error("callId=%s errorCategory=call_summary_failed", call_id)
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
 
 

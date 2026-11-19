@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
-import { MismatchBadge, callBadge, csatSummary, scoreLabel } from "./CallsPage";
+import { MismatchBadge, callBadge, csatSummary, sameIdentity, scoreLabel } from "./CallsPage";
 
 const ANSWER_LABELS = {
   Yes: "Evet",
@@ -120,21 +120,50 @@ export default function CallDetailPage() {
     };
   }, [loadCall]);
 
+  const callRef = useRef(null);
   useEffect(() => {
-    if (!call) {
-      return undefined;
+    callRef.current = call;
+  }, [call]);
+
+  useEffect(() => {
+    let active = true;
+
+    async function pulse() {
+      const token = await user.getIdToken();
+      const summary = await apiRequest(`/api/calls/${callId}/summary`, { token });
+      if (!active) {
+        return;
+      }
+      const current = callRef.current;
+      const scoreChanged = current?.currentScore !== summary.currentScore;
+      const statusChanged = current?.processingStatus !== summary.processingStatus;
+      const votesChanged = current?.csatCount !== summary.csatCount;
+      const stageChanged = current?.processingStage !== summary.processingStage;
+      if (!current || scoreChanged || statusChanged || votesChanged || stageChanged) {
+        await loadCall();
+      }
     }
-    const waiting = call.processingStatus === "Pending" || call.processingStatus === "Processing";
-    if (!waiting) {
-      return undefined;
-    }
+
     const timer = setInterval(() => {
-      loadCall().catch((error) => {
-        setPageError(error.message || "Çağrı bulunamadı.");
-      });
-    }, 4000);
-    return () => clearInterval(timer);
-  }, [call, loadCall]);
+      if (document.visibilityState !== "visible") {
+        return;
+      }
+      pulse().catch(() => {});
+    }, 3000);
+
+    function onVisibility() {
+      if (document.visibilityState === "visible") {
+        pulse().catch(() => {});
+      }
+    }
+
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      active = false;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user, callId, loadCall]);
 
   const csatToken = linkToken || call?.csatToken || "";
   const publicOrigin = import.meta.env.VITE_PUBLIC_ORIGIN || window.location.origin;
@@ -433,7 +462,12 @@ export default function CallDetailPage() {
         <div>
           <h1 className="text-2xl font-semibold">{call.callId}</h1>
           <p className="mt-1 text-sm text-slate-600">
-            {call.representativeName} · {call.representativeId} · {formatCallDate(call.callDate)}
+            {call.representativeName}
+            {sameIdentity(call.representativeName, call.representativeId)
+              ? ""
+              : ` · ${call.representativeId}`}
+            {" · "}
+            {formatCallDate(call.callDate)}
           </p>
             <div className="mt-3 flex flex-wrap items-center gap-3">
             {badge ? (

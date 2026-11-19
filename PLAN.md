@@ -60,3 +60,8 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Oy ortalaması, son oy ve rubrik–CSAT uyumsuzluk bayrağı çağrı belgesine kısmi yazılır. Eski çağrılarda alan yoksa puan yoktur. Rol düzeltmesi oyu tutar, puan silinince bayrağı kapatır.
 - [x] Tek tünel: Vite `/api` vekili ve göreli API tabanı. QR adresi tarayıcı origin’inden kurulur. CSAT, performans ortalamasına girmez.
 - [x] Ekranda CSAT `4,0 / 5 (2 oy)` biçimindedir. Son yorum çağrı detayında alıntı olarak durur. Yetkili `DELETE /api/calls/{callId}/csat` oyları ve puanı siler; `csatToken` kalır.
+
+## Faz 9: Performans ekranında CSAT
+- [x] CSAT ortalaması oy ağırlıklıdır ve BR-06 rubrik ortalamasına girmez. `Deleting` çağrı dışarıda kalır. Oy yoksa ortalama `null`dır.
+- [x] Performans ekranı şirket CSAT ortalamasını, uyumsuzluk sayısını, temsilci tablosunu ve rubrik–CSAT çubuklarını gösterir. Görünür sekme 15 saniyede bir sessiz yenilenir. Ölçüt çubukları yoklamada yeniden okunmaz.
+- [x] Firestore kota koruması: çağrı detayı 3 saniyede bir yalnızca çağrı belgesini okur; tam detay durum, puan, CSAT sayısı veya işlem adımı değişince yenilenir. Liste ve performans 15 saniyede bir çağrı belgelerini okur. Sekme görünür olunca ve Yenile ile tam veri gelir. İşçi kuyruk boşken 10 saniye uyur; yükleme, yeniden deneme veya rol düzeltmesi işçiyi uyandırır.

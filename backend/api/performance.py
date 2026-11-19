@@ -17,17 +17,22 @@ _MISSING = "Temsilci bulunamadı."
 @router.get("", response_model=PerformanceResponse)
 async def get_performance(
     representativeId: str | None = None,
+    includeCriteria: bool = True,
     reviewer: MeResponse = Depends(get_current_reviewer),
 ) -> PerformanceResponse:
     selected = representativeId.strip() if isinstance(representativeId, str) else ""
     try:
-        loaded = load_company_performance(reviewer.companyId)
+        loaded = load_company_performance(
+            reviewer.companyId,
+            include_criteria=includeCriteria,
+        )
         payload = build_performance(
             reviewer.companyId,
             loaded["calls"],
             loaded["representatives"],
             selected or None,
         )
+        payload["criteriaIncluded"] = loaded.get("criteriaIncluded", True)
     except RepresentativeNotFound:
         raise HTTPException(status_code=404, detail=_MISSING) from None
     except Exception:

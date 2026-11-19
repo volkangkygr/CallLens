@@ -6,10 +6,10 @@ from uuid import uuid4
 
 from repositories.tasks import claim_speech_task, touch_task
 from services.processing import process_claimed
+from workers.wake import IDLE_SECONDS, clear_worker_wake, consume_worker_wake, worker_wake_event
 
 logger = logging.getLogger(__name__)
 
-_POLL_SECONDS = 2
 _HEARTBEAT_SECONDS = 30
 _CLAIM_BACKOFF_SECONDS = 15
 
@@ -28,10 +28,12 @@ async def run_worker(stop: asyncio.Event) -> None:
             continue
         claim_failed = False
         if work is None:
-            await _wait(stop, _POLL_SECONDS)
+            if consume_worker_wake():
+                continue
+            await _wait(stop, IDLE_SECONDS)
             continue
+        clear_worker_wake()
         await _run_speech(stop, work)
-        await _wait(stop, _POLL_SECONDS)
 
 
 async def _run_speech(stop: asyncio.Event, work) -> None:
@@ -74,7 +76,16 @@ async def _heartbeat(stop: asyncio.Event, work) -> None:
 
 
 async def _wait(stop: asyncio.Event, seconds: float) -> None:
+    sleep_task = asyncio.create_task(asyncio.sleep(seconds))
+    stop_task = asyncio.create_task(stop.wait())
+    wake_task = asyncio.create_task(worker_wake_event().wait())
     try:
-        await asyncio.wait_for(stop.wait(), timeout=seconds)
-    except TimeoutError:
-        return
+        await asyncio.wait(
+            {sleep_task, stop_task, wake_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+    finally:
+        sleep_task.cancel()
+        stop_task.cancel()
+        wake_task.cancel()
+        clear_worker_wake()

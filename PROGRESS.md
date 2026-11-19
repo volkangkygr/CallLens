@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 18 Kasım 2026
-**Aktif faz:** Faz 8 tamamlandı — Canlı QR müşteri memnuniyeti
+**Aktif faz:** Faz 9 tamamlandı — Canlı QR CSAT, CSAT sıfırlama, performans CSAT grafiği ve Firestore kota koruması
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -44,6 +44,9 @@
 - [x] Müşteri CSAT oyu girişsiz public uçtan alınır. Ortalama ve son oy çağrıda durur. Rubrik `>= 80` ve CSAT `<= 2`, ya da rubrik `<= 50` ve CSAT `>= 4` ise `csatMismatchFlag` açılır. Bayrak puan değişince yeniden hesaplanır. Rol düzeltmesi oyları silmez. CSAT performans ortalamasına girmez.
 - [x] `python -m unittest discover` 119 testle geçti. Yeni senaryolar `tests/test_csat.py` içindedir.
 - [x] CSAT metni yalnızca ortalama ve oy sayısıdır (`4,0 / 5 (2 oy)`). Son müşteri yorumu çağrı detayında görünür. `DELETE /api/calls/{callId}/csat` deneme oylarını siler, token’ı bırakır.
+- [x] `GET /api/performance` temsilci ve şirket için oy ağırlıklı `csatAverage`, oy sayısı, oylu çağrı sayısı ve uyumsuzluk sayısını döner. Rubrik `companyAverage` yalnız güncel `Final` çağrılardandır. `Deleting` ve CSAT alanı olmayan eski çağrı CSAT ortalamasına girmez; oy yoksa ortalama `null`dır.
+- [x] Performans ekranı Ortalama CSAT ve Rubrik–CSAT uyumsuzluğu kartlarını, temsilci tablosunda `Ort. CSAT` ile uyumsuzluk sütununu ve rubrik–CSAT gruplu çubuk grafiğini gösterir. CSAT yoksa `Henüz yok`. Görünür sekme 15 saniyede bir sessiz yenilenir; ölçüt çubukları bu turda okunmaz. `tests.test_performance` CSAT senaryolarını korur.
+- [x] Firestore 429 kota koruması: `GET /api/calls/{callId}/summary` tek çağrı belgesidir ve detay sayfası bunu 3 saniyede bir okur. Segment, kalem, not ve oy listesi ancak sayfa açılışında, manuel işlemde veya `processingStatus` / `csatCount` / `currentScore` / `processingStage` değişince yüklenir. Ses dosyası çağrı kimliği değişmeden yeniden indirilmez. Liste `summary=true` ile 15 saniyede bir yalnız çağrı belgelerini okur. Performans `includeCriteria=false` ile aynı aralıkta değerlendirme kalemlerini atlar. Sekme görünür olunca ve Yenile tam veriyi çeker. İşçi boşta 10 saniye bekler; yeni çağrı, yeniden deneme ve rol düzeltmesi beklemeyi keser.
 
 ## Senaryo doğrulaması
 - SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.
