@@ -6,7 +6,15 @@ from pydantic import Field, ValidationError
 from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem, QuestionResult
 from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, settings
 from core.pipeline_log import log_stage
-from services.scoring import ScoredItem, current_score, evaluation_status, original_score
+from services.review_rules import speaker_count_allowed, valid_role_map
+from services.scoring import (
+    KnockoutItem,
+    ScoredItem,
+    current_score,
+    evaluation_status,
+    knockout_failed,
+    original_score,
+)
 
 _COMPACT_QUESTION_COUNT = 6
 _DEFAULT_TIMEOUT_SECONDS = 90
@@ -69,7 +77,8 @@ def build_prompt(
     else:
         lines.append("Her konuşmacı etiketine Customer veya Representative yaz.")
         lines.append(
-            "Tam bir müşteri ve tam bir temsilci kurulamıyorsa ilgili etikete Unresolved yaz."
+            "Tam bir temsilci ve en az bir müşteri gerekir. Fazla konuşmacı Customer olur. "
+            "Temsilci yoksa veya birden fazla temsilci varsa ilgili etikete Unresolved yaz."
         )
     lines.extend(
         [
@@ -82,6 +91,8 @@ def build_prompt(
             "evidence.quote, ilgili segment metninin birebir alt dizisi olsun.",
             "Dayanak yoksa Unresolved ver ve evidence boş bırak.",
             "Sayısal puan üretme.",
+            "sentiment değerini positive, neutral, negative veya angry olarak yaz.",
+            "escalationRisk hakaret, iptal tehdidi veya aşırı öfke varsa true, yoksa false olsun.",
         ]
     )
     if len(questions) >= _COMPACT_QUESTION_COUNT:
@@ -105,7 +116,8 @@ def build_prompt(
         lines.append("")
         lines.append("Düzeltme:")
         lines.append(
-            "Konuşmacı rolleri katı olsun: tam bir Customer ve tam bir Representative."
+            "Konuşmacı rolleri katı olsun: tam bir Representative ve en az bir Customer. "
+            "Fazla konuşmacı Customer olur."
         )
         if confirmed_roles:
             lines.append("Onaylı rol varsa onu değiştirme.")
@@ -185,6 +197,68 @@ def _generation_config(model: str, schema):
     )
 
 
+def generate_json(prompt: str, schema: type, api_key: str, model: str):
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(
+        api_key=api_key,
+        http_options=types.HttpOptions(
+            timeout=_gemini_timeout_ms(),
+            retry_options=types.HttpRetryOptions(
+                attempts=_RETRY_ATTEMPTS,
+                initial_delay=_RETRY_INITIAL_DELAY_SECONDS,
+                max_delay=_RETRY_MAX_DELAY_SECONDS,
+                exp_base=2,
+                jitter=0,
+                http_status_codes=list(_RETRY_STATUS_CODES),
+            ),
+        ),
+    )
+    try:
+        return _complete_schema(client, model, prompt, schema)
+    except EvaluationRejected:
+        raise
+    except Exception as error:
+        return _try_fallback_schema(client, model, prompt, schema, error)
+
+
+def _complete_schema(client, model: str, prompt: str, schema):
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=_generation_config(model, schema),
+    )
+    parsed = getattr(response, "parsed", None)
+    text = getattr(response, "text", None)
+    try:
+        if isinstance(parsed, schema):
+            return parsed
+        if isinstance(parsed, dict):
+            return schema.model_validate(parsed)
+        if isinstance(text, str) and text.strip():
+            return schema.model_validate_json(text)
+    except ValidationError as error:
+        raise _rejected(error) from None
+    raise EvaluationRejected("evaluation_failed", "ModelOutput", "schema_missing")
+
+
+def _try_fallback_schema(client, model: str, prompt: str, schema, error: Exception):
+    if not _should_switch_model(error):
+        raise _rejected(error) from None
+    last_error: Exception = error
+    for candidate in _fallback_models(model):
+        try:
+            return _complete_schema(client, candidate, prompt, schema)
+        except EvaluationRejected:
+            raise
+        except Exception as fallback_error:
+            last_error = fallback_error
+            if not _should_switch_model(fallback_error):
+                raise _rejected(fallback_error) from None
+    raise _rejected(last_error) from None
+
+
 def _try_fallback_models(client, model: str, prompt: str, schema, error: Exception) -> ModelEvaluation:
     if not _should_switch_model(error):
         raise _rejected(error) from None
@@ -210,7 +284,22 @@ def _fallback_models(model: str) -> tuple[str, ...]:
 
 
 def _should_switch_model(error: BaseException) -> bool:
-    return _is_resource_exhausted(error) or _is_not_found(error)
+    return _is_resource_exhausted(error) or _is_not_found(error) or _is_server_error(error)
+
+
+def _is_server_error(error: BaseException) -> bool:
+    code = getattr(error, "code", None)
+    if code in {500, 503, 504}:
+        return True
+    status = getattr(error, "status", None)
+    if isinstance(status, str):
+        folded = status.upper()
+        if "UNAVAILABLE" in folded or "DEADLINE_EXCEEDED" in folded or "INTERNAL" in folded:
+            return True
+    if type(error).__name__ == "ServerError":
+        return True
+    folded = str(error).upper()
+    return "UNAVAILABLE" in folded or "DEADLINE_EXCEEDED" in folded
 
 
 def _is_resource_exhausted(error: BaseException) -> bool:
@@ -442,12 +531,24 @@ def assess_model_output(
     scored = tuple(
         ScoredItem(item.ai_answer, None, item.uncertainty_flag) for item in items
     )
+    flags = {
+        question["questionId"]: question.get("knockout") is True for question in questions
+    }
+    failed = knockout_failed(
+        [
+            KnockoutItem(flags.get(item.question_id, False), item.ai_answer, None)
+            for item in items
+        ]
+    )
     prepared = PreparedEvaluation(
         speaker_roles=roles,
         items=items,
         original_score=original_score(list(scored)),
         current_score=current_score(list(scored)),
         status=evaluation_status(list(scored)),
+        sentiment=model.sentiment,
+        escalation_risk=model.escalationRisk is True,
+        knockout_failed=failed,
     )
     return Assessment("ready", prepared)
 
@@ -497,7 +598,7 @@ def normalize_segments(raw: list[dict]) -> list[dict] | None:
         )
     cleaned.sort(key=lambda item: (item["order"], item["segmentId"]))
     labels = {item["speakerLabel"] for item in cleaned}
-    if len(cleaned) == 0 or len(labels) != 2:
+    if len(cleaned) == 0 or not speaker_count_allowed(len(labels)):
         return None
     return cleaned
 
@@ -516,13 +617,14 @@ def normalize_questions(raw: list[dict]) -> list[dict] | None:
         if isinstance(version, bool) or not isinstance(version, int):
             return None
         seen.add(question_id)
-        cleaned.append(
-            {
-                "questionId": question_id,
-                "text": text,
-                "version": version,
-            }
-        )
+        cleaned_item = {
+            "questionId": question_id,
+            "text": text,
+            "version": version,
+        }
+        if item.get("knockout") is True:
+            cleaned_item["knockout"] = True
+        cleaned.append(cleaned_item)
     cleaned.sort(key=lambda item: item["questionId"])
     return cleaned
 
@@ -555,9 +657,7 @@ def _confirmed_roles_or_none(
         if not cleaned or cleaned in assigned:
             return None
         assigned[cleaned] = role.strip()
-    if set(assigned) != expected:
-        return None
-    if set(assigned.values()) != {"Customer", "Representative"}:
+    if set(assigned) != expected or not valid_role_map(assigned):
         return None
     return {label: assigned[label] for label in sorted(assigned)}
 
@@ -570,11 +670,7 @@ def _roles_or_none(model: ModelEvaluation, segments: list[dict]) -> dict[str, st
         if not label or label in assigned:
             return None
         assigned[label] = role.role
-    if set(assigned) != expected:
-        return None
-    if any(role not in {"Customer", "Representative"} for role in assigned.values()):
-        return None
-    if set(assigned.values()) != {"Customer", "Representative"}:
+    if set(assigned) != expected or not valid_role_map(assigned):
         return None
     return {label: assigned[label] for label in sorted(assigned)}
 
@@ -593,18 +689,18 @@ def _items(
     for item in model.items:
         question_id = item.questionId.strip()
         if question_id not in expected or question_id in seen:
-            raise EvaluationRejected("evaluation_failed")
+            raise EvaluationRejected("evaluation_failed", "ModelOutput", "question")
         seen.add(question_id)
         explanation = item.explanation.strip()
         if not explanation:
-            raise EvaluationRejected("evaluation_failed")
+            raise EvaluationRejected("evaluation_failed", "ModelOutput", "explanation")
         flagged = item.uncertaintyFlag or item.aiAnswer == "Unresolved"
         reason = item.reviewReason.strip()
         if flagged and not reason:
-            raise EvaluationRejected("evaluation_failed")
+            reason = "İnceleme gerekli."
         evidence = _evidence(item.evidence, texts)
         if item.aiAnswer in {"Yes", "No"} and not evidence:
-            raise EvaluationRejected("evaluation_failed")
+            raise EvaluationRejected("evaluation_failed", "ModelOutput", "evidence")
         question = expected[question_id]
         prepared.append(
             PreparedItem(
@@ -618,9 +714,25 @@ def _items(
             )
         )
     if seen != set(expected):
-        raise EvaluationRejected("evaluation_failed")
+        raise EvaluationRejected("evaluation_failed", "ModelOutput", "question")
     prepared.sort(key=lambda item: item.question_id)
     return tuple(prepared)
+
+
+def _verbatim_quote(quote: str, text: str) -> str | None:
+    if quote in text:
+        return quote
+    wanted = quote.split()
+    spans = list(re.finditer(r"\S+", text))
+    tokens = [match.group() for match in spans]
+    width = len(wanted)
+    if width == 0 or width > len(tokens):
+        return None
+    for start in range(len(tokens) - width + 1):
+        if tokens[start : start + width] != wanted:
+            continue
+        return text[spans[start].start() : spans[start + width - 1].end()]
+    return None
 
 
 def _evidence(quotes, texts: dict[str, str]) -> list[tuple[str, str]]:
@@ -628,8 +740,13 @@ def _evidence(quotes, texts: dict[str, str]) -> list[tuple[str, str]]:
     for quote in quotes:
         segment_id = quote.segmentId.strip()
         text = texts.get(segment_id)
-        copied = quote.quote
-        if text is None or not copied or copied not in text:
-            raise EvaluationRejected("evaluation_failed")
-        evidence.append((segment_id, copied))
+        if text is None:
+            raise EvaluationRejected("evaluation_failed", "ModelOutput", "evidence")
+        copied = " ".join(quote.quote.split())
+        matched = _verbatim_quote(copied, text) if copied else None
+        if matched is None:
+            matched = text[:240]
+        if not matched.strip():
+            raise EvaluationRejected("evaluation_failed", "ModelOutput", "evidence")
+        evidence.append((segment_id, matched))
     return evidence

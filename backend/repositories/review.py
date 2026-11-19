@@ -8,6 +8,7 @@ from repositories.evaluations import evaluation_id_for
 from repositories.tasks import invalidate_open_tasks, list_open_task_ids
 from repositories.csat import delete_csat_link, list_csat_comments
 from services.audio_files import UploadRejected, resolve_stored_audio
+from services.call_signals import call_signal_view
 from services.csat_rules import csat_view, mismatch_update
 from services.review_rules import (
     advance_role_revision,
@@ -21,7 +22,7 @@ from services.review_rules import (
     role_call_update,
     role_change_allowed,
 )
-from services.scoring import ScoredItem, current_score, evaluation_status
+from services.scoring import KnockoutItem, ScoredItem, current_score, evaluation_status, knockout_failed
 
 
 class ReviewStoreError(Exception):
@@ -86,6 +87,7 @@ def load_call_detail(company_id: str, call_id: str) -> dict | None:
         "notes": notes,
         "hasEvaluation": evaluation["exists"],
         "csatComments": list_csat_comments(call_ref),
+        **call_signal_view(call),
     }
 
 
@@ -114,7 +116,7 @@ def save_item_decision(
         stored_revision = (evaluation.to_dict() or {}).get("roleRevision")
         if stored_revision != revision:
             raise ReviewStoreError("stale")
-        questions = _question_ids(transaction, call_ref)
+        questions, knockouts = _question_ids(transaction, call_ref)
         items = list(evaluation_ref.collection("items").get(transaction=transaction))
         by_id: dict[str, dict] = {}
         refs = {}
@@ -128,16 +130,19 @@ def save_item_decision(
         if question_id not in by_id:
             raise ReviewStoreError("stale")
         scored: list[ScoredItem] = []
+        knockout_items: list[KnockoutItem] = []
         for item_id in _ordered_ids(questions, by_id):
             data = by_id.get(item_id)
             if data is None:
                 scored.append(ScoredItem("Unresolved", None, True))
+                knockout_items.append(KnockoutItem(knockouts.get(item_id, False), "Unresolved", None))
                 continue
             chosen = decision if item_id == question_id else _decision(data.get("reviewerDecision"))
             ai_answer = data.get("aiAnswer")
             if not isinstance(ai_answer, str):
                 ai_answer = ""
             scored.append(ScoredItem(ai_answer, chosen, data.get("uncertaintyFlag") is True))
+            knockout_items.append(KnockoutItem(knockouts.get(item_id, False), ai_answer, chosen))
         patch = apply_item_decision({}, decision, uid, firestore.SERVER_TIMESTAMP)
         transaction.update(
             refs[question_id],
@@ -160,6 +165,7 @@ def save_item_decision(
             {
                 "currentScore": score,
                 "evaluationStatus": status,
+                "knockoutFailed": knockout_failed(knockout_items),
                 **override_flag_update(True, uid, decided_at),
                 **mismatch_update(call, score),
             },
@@ -190,7 +196,7 @@ def revert_evaluation_decisions(
         stored = evaluation.to_dict() or {}
         if stored.get("roleRevision") != revision:
             raise ReviewStoreError("no_evaluation")
-        questions = _question_ids(transaction, call_ref)
+        questions, knockouts = _question_ids(transaction, call_ref)
         items = list(evaluation_ref.collection("items").get(transaction=transaction))
         by_id: dict[str, dict] = {}
         refs = {}
@@ -227,23 +233,27 @@ def revert_evaluation_decisions(
                 },
             )
         scored: list[ScoredItem] = []
+        knockout_items: list[KnockoutItem] = []
         reverted_by_id = {item["questionId"]: item for item in reverted}
         for item_id in _ordered_ids(questions, by_id):
             data = by_id.get(item_id)
             if data is None:
                 scored.append(ScoredItem("Unresolved", None, True))
+                knockout_items.append(KnockoutItem(knockouts.get(item_id, False), "Unresolved", None))
                 continue
             current = reverted_by_id.get(item_id, data)
             ai_answer = current.get("aiAnswer")
             if not isinstance(ai_answer, str):
                 ai_answer = ""
+            chosen = _decision(current.get("reviewerDecision"))
             scored.append(
                 ScoredItem(
                     ai_answer,
-                    _decision(current.get("reviewerDecision")),
+                    chosen,
                     current.get("uncertaintyFlag") is True,
                 )
             )
+            knockout_items.append(KnockoutItem(knockouts.get(item_id, False), ai_answer, chosen))
         score = current_score(scored)
         status = evaluation_status(scored)
         still_overridden = manually_overridden(reverted)
@@ -259,6 +269,7 @@ def revert_evaluation_decisions(
             {
                 "currentScore": score,
                 "evaluationStatus": status,
+                "knockoutFailed": knockout_failed(knockout_items),
                 **flags,
                 **mismatch_update(call, score),
             },
@@ -417,15 +428,17 @@ def _readable_call(transaction, call_ref, company_id: str) -> dict:
     return call
 
 
-def _question_ids(transaction, call_ref) -> list[str]:
+def _question_ids(transaction, call_ref) -> tuple[list[str], dict[str, bool]]:
     ids: list[str] = []
+    knockouts: dict[str, bool] = {}
     for document in call_ref.collection("questionSnapshot").get(transaction=transaction):
         data = document.to_dict() or {}
         question_id = data.get("questionId")
         if not isinstance(question_id, str) or not question_id:
             question_id = document.id
         ids.append(question_id)
-    return ids
+        knockouts[question_id] = data.get("knockout") is True
+    return ids, knockouts
 
 
 def _ordered_ids(questions: list[str], items: dict[str, dict]) -> list[str]:
@@ -538,7 +551,14 @@ def _load_questions(call_ref) -> list[dict]:
             question_id = document.id
         if not isinstance(text, str) or isinstance(version, bool) or not isinstance(version, int):
             continue
-        questions.append({"questionId": question_id, "text": text, "version": version})
+        questions.append(
+            {
+                "questionId": question_id,
+                "text": text,
+                "version": version,
+                "knockout": data.get("knockout") is True,
+            }
+        )
     questions.sort(key=lambda item: item["questionId"])
     return questions
 

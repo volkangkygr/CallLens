@@ -7,10 +7,11 @@ import workers.speech as speech
 from workers.speech import (
     DIARIZATION_MAX_SPEAKERS,
     DIARIZATION_MIN_SPEAKERS,
-    DIARIZATION_NUM_SPEAKERS,
     TURN_CHUNK_MAX_S,
     TURN_MERGE_GAP_S,
     TURN_MICRO_S,
+    TURN_NOISE_S,
+    TURN_OPENING_S,
     TURN_PAD_S,
     WHISPER_COMPRESSION_RATIO_THRESHOLD,
     WHISPER_CONDITION_ON_PREVIOUS_TEXT,
@@ -47,9 +48,9 @@ class SpeechAlignmentTests(unittest.TestCase):
         self.assertTrue(WHISPER_CONDITION_ON_PREVIOUS_TEXT)
         self.assertFalse(WHISPER_WORD_TIMESTAMPS)
         self.assertFalse(hasattr(speech, "WHISPER_NO_REPEAT_NGRAM_SIZE"))
-        self.assertEqual(DIARIZATION_NUM_SPEAKERS, 2)
+        self.assertFalse(hasattr(speech, "DIARIZATION_NUM_SPEAKERS"))
         self.assertEqual(DIARIZATION_MIN_SPEAKERS, 2)
-        self.assertEqual(DIARIZATION_MAX_SPEAKERS, 2)
+        self.assertEqual(DIARIZATION_MAX_SPEAKERS, 4)
         self.assertFalse(hasattr(speech, "DIARIZATION_MIN_CLUSTER_SIZE"))
 
     def test_decode_parameters_block_repetition_loops(self):
@@ -61,13 +62,18 @@ class SpeechAlignmentTests(unittest.TestCase):
         self.assertFalse(WHISPER_WORD_TIMESTAMPS)
         self.assertEqual(TURN_MERGE_GAP_S, 0.85)
         self.assertEqual(TURN_MICRO_S, 0.45)
+        self.assertEqual(TURN_NOISE_S, 0.35)
+        self.assertEqual(TURN_OPENING_S, 0.65)
         self.assertEqual(TURN_PAD_S, 0.08)
         self.assertEqual(TURN_CHUNK_MAX_S, 22.0)
         self.assertEqual(WHISPER_RETRY_LOGPROB, -0.85)
-        self.assertIn("servis", WHISPER_INITIAL_PROMPT)
-        self.assertIn("randevu", WHISPER_INITIAL_PROMPT)
-        self.assertIn("e-posta", WHISPER_INITIAL_PROMPT)
-        for name in ("Yılmaz", "İstikbal", "Hüseyin", "hotmail", "Banka"):
+        self.assertEqual(
+            WHISPER_INITIAL_PROMPT,
+            "Merhaba, iyi günler. Size nasıl yardımcı olabilirim?",
+        )
+        self.assertNotIn("şirket", WHISPER_INITIAL_PROMPT.casefold())
+        self.assertNotIn("özet", WHISPER_INITIAL_PROMPT.casefold())
+        for name in ("Yılmaz", "İstikbal", "Hüseyin", "hotmail", "Banka", "servis"):
             self.assertNotIn(name, WHISPER_INITIAL_PROMPT)
 
     def test_aligns_text_to_the_overlapping_speaker_in_order(self):
@@ -394,14 +400,41 @@ class TurnSmoothingTests(unittest.TestCase):
         )
         edge = smooth_turns(
             [
-                {"start": 0.0, "end": 0.3, "speaker": "SPEAKER_01"},
-                {"start": 0.3, "end": 2.0, "speaker": "SPEAKER_00"},
+                {"start": 0.0, "end": 0.4, "speaker": "SPEAKER_00"},
+                {"start": 1.2, "end": 2.0, "speaker": "SPEAKER_00"},
             ]
         )
         self.assertEqual(
-            [turn["speaker"] for turn in edge],
-            ["SPEAKER_01", "SPEAKER_00"],
+            [(turn["speaker"], turn["start"], turn["end"]) for turn in edge],
+            [("SPEAKER_00", 0.0, 0.4), ("SPEAKER_00", 1.2, 2.0)],
         )
+
+    def test_isolated_noise_under_0_35_seconds_is_dropped(self):
+        smoothed = smooth_turns(
+            [
+                {"start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"},
+                {"start": 2.0, "end": 2.2, "speaker": "SPEAKER_02"},
+                {"start": 2.2, "end": 4.0, "speaker": "SPEAKER_01"},
+            ]
+        )
+        self.assertEqual([turn["speaker"] for turn in smoothed], ["SPEAKER_00", "SPEAKER_01"])
+        kept = smooth_turns(
+            [
+                {"start": 0.0, "end": 0.2, "speaker": "SPEAKER_00"},
+                {"start": 0.9, "end": 2.0, "speaker": "SPEAKER_00"},
+            ]
+        )
+        self.assertEqual(
+            [(turn["start"], turn["end"]) for turn in kept],
+            [(0.0, 0.2), (0.9, 2.0)],
+        )
+        distant = smooth_turns(
+            [
+                {"start": 10.24, "end": 10.29, "speaker": "SPEAKER_01"},
+                {"start": 12.05, "end": 18.0, "speaker": "SPEAKER_01"},
+            ]
+        )
+        self.assertEqual([turn["start"] for turn in distant], [12.05])
 
     def test_padding_is_clamped_to_the_file(self):
         clips = clip_turns(
@@ -647,6 +680,27 @@ class UniversalSpeechGuardTests(unittest.TestCase):
             self.assertTrue(speech._is_rejected_text(text, [{"no_speech_prob": 0.1}]))
         self.assertFalse(speech._is_rejected_text("Evet", []))
         self.assertFalse(speech._is_rejected_text("İyi günler efendim", None))
+        self.assertTrue(
+            speech._is_silence_hallucination(
+                [{"no_speech_prob": 0.86, "avg_logprob": -1.51}]
+            )
+        )
+        self.assertTrue(
+            speech._is_rejected_text(
+                "A özet",
+                [{"no_speech_prob": 0.86, "avg_logprob": -1.51}],
+            )
+        )
+        self.assertFalse(
+            speech._is_silence_hallucination(
+                [{"no_speech_prob": 0.85, "avg_logprob": -1.51}]
+            )
+        )
+        self.assertFalse(
+            speech._is_silence_hallucination(
+                [{"no_speech_prob": 0.9, "avg_logprob": -1.5}]
+            )
+        )
 
     def test_cross_speaker_bleed_drops_the_weaker_copy(self):
         shared = "İyi günler efendim"
@@ -692,14 +746,16 @@ class UniversalSpeechGuardTests(unittest.TestCase):
         )
         self.assertEqual(len(same_speaker), 2)
 
-    def test_company_name_is_appended_to_the_prompt(self):
+    def test_company_name_is_not_added_to_the_prompt(self):
         import mlx.core as mx
         from mlx_whisper.transcribe import ModelHolder
 
-        self.assertEqual(speech.whisper_prompt(None), WHISPER_INITIAL_PROMPT)
-        self.assertEqual(speech.whisper_prompt("   "), WHISPER_INITIAL_PROMPT)
-        self.assertEqual(speech.whisper_prompt("Şirket A"), f"{WHISPER_INITIAL_PROMPT} Şirket A")
-        self.assertNotIn("Şirket A", WHISPER_INITIAL_PROMPT)
+        neutral = "Merhaba, iyi günler. Size nasıl yardımcı olabilirim?"
+        self.assertEqual(WHISPER_INITIAL_PROMPT, neutral)
+        self.assertEqual(speech.whisper_prompt(None), neutral)
+        self.assertEqual(speech.whisper_prompt("   "), neutral)
+        self.assertEqual(speech.whisper_prompt("Şirket A"), neutral)
+        self.assertNotIn("Şirket A", speech.whisper_prompt("Şirket A", ["özet"]))
         seen: list[dict] = []
 
         def fake_transcribe(_audio, **kwargs):
@@ -720,21 +776,16 @@ class UniversalSpeechGuardTests(unittest.TestCase):
             patch.object(mx, "clear_cache"),
         ):
             speech._transcribe_clips(samples, [clip], speech.whisper_prompt("Şirket A"))
-        self.assertTrue(seen[0]["initial_prompt"].endswith("Şirket A"))
+        self.assertEqual(seen[0]["initial_prompt"], neutral)
 
-    def test_rubric_terms_are_appended_without_invented_names(self):
+    def test_rubric_terms_are_not_appended_to_the_prompt(self):
         prompt = speech.whisper_prompt(
             "Şirket A",
             ["Temsilci fatura itirazını ve kayıt kapattı mı? Hüseyin İstikbal Banka"],
         )
-        self.assertTrue(prompt.startswith(WHISPER_INITIAL_PROMPT))
-        self.assertIn("Şirket A", prompt)
-        self.assertIn("fatura", prompt)
-        self.assertIn("kayıt", prompt)
-        for name in ("Hüseyin", "İstikbal", "Banka"):
+        self.assertEqual(prompt, WHISPER_INITIAL_PROMPT)
+        for name in ("Şirket A", "Hüseyin", "İstikbal", "Banka", "fatura", "özet"):
             self.assertNotIn(name, prompt)
-        self.assertEqual(speech.whisper_prompt(None), WHISPER_INITIAL_PROMPT)
-        self.assertEqual(speech.whisper_prompt("Şirket A"), f"{WHISPER_INITIAL_PROMPT} Şirket A")
 
 
 if __name__ == "__main__":

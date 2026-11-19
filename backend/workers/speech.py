@@ -22,6 +22,7 @@ from core.config import (
     TURN_CHUNK_MIN_S,
     TURN_MERGE_GAP_S,
     TURN_MICRO_S,
+    TURN_NOISE_S,
     TURN_OPENING_S,
     TURN_PAD_S,
     TURN_SILENCE_RMS,
@@ -37,6 +38,8 @@ from core.config import (
     WHISPER_NO_SPEECH_THRESHOLD,
     WHISPER_RETRY_LOGPROB,
     WHISPER_RSS_CEILING_MB,
+    WHISPER_SILENCE_LOGPROB,
+    WHISPER_SILENCE_NO_SPEECH,
     WHISPER_TEMPERATURE,
     WHISPER_WORD_TIMESTAMPS,
     settings,
@@ -48,9 +51,8 @@ logger = logging.getLogger("uvicorn.error")
 
 _WORD_SNAP_SECONDS = 0.4
 DIARIZATION_MODEL = "pyannote/speaker-diarization-3.1"
-DIARIZATION_NUM_SPEAKERS = 2
 DIARIZATION_MIN_SPEAKERS = 2
-DIARIZATION_MAX_SPEAKERS = 2
+DIARIZATION_MAX_SPEAKERS = 4
 _PROC_PIDTASKINFO = 4
 
 
@@ -62,6 +64,11 @@ class SpeechFailed(Exception):
 
 def exactly_two_speakers(segments: list[dict]) -> bool:
     return len(_speaker_labels(segments)) == 2
+
+
+def speaker_count_allowed(segments: list[dict]) -> bool:
+    count = len(_speaker_labels(segments))
+    return DIARIZATION_MIN_SPEAKERS <= count <= DIARIZATION_MAX_SPEAKERS
 
 
 def align_segments(pieces: list[dict], turns: list[dict]) -> list[dict]:
@@ -104,22 +111,6 @@ def keep_two_dominant_speakers(turns: list[dict]) -> list[dict]:
     return folded
 
 
-_RUBRIC_TERMS = (
-    "karşılama",
-    "kimlik",
-    "çözüm",
-    "veda",
-    "özet",
-    "memnuniyet",
-    "randevu",
-    "servis",
-    "adres",
-    "e-posta",
-    "fatura",
-    "şikayet",
-    "iade",
-    "kayıt",
-)
 _SHORT_CLIP_S = 1.0
 
 
@@ -127,29 +118,8 @@ def whisper_prompt(
     company_name: str | None = None,
     rubric_texts: list[str] | None = None,
 ) -> str:
-    name = " ".join(str(company_name or "").split())
-    prompt = WHISPER_INITIAL_PROMPT if not name else f"{WHISPER_INITIAL_PROMPT} {name}"
-    extra = _rubric_terms(rubric_texts, prompt)
-    if not extra:
-        return prompt
-    return f"{prompt} {extra}"
-
-
-def _rubric_terms(texts: list[str] | None, prompt: str) -> str:
-    if not texts:
-        return ""
-    blob = _normalize_text(" ".join(str(text) for text in texts if str(text).strip()))
-    if not blob:
-        return ""
-    present = _normalize_text(prompt)
-    found: list[str] = []
-    for term in _RUBRIC_TERMS:
-        token = _normalize_text(term)
-        if not token or token in present or token not in blob:
-            continue
-        found.append(term)
-        present = f"{present} {token}"
-    return " ".join(found)
+    del company_name, rubric_texts
+    return WHISPER_INITIAL_PROMPT
 
 
 def build_transcript(
@@ -227,7 +197,7 @@ def build_transcript(
             raise SpeechFailed("speech_processing") from None
         smooth_started = time.perf_counter()
         duration = len(samples) / AUDIO_SAMPLE_RATE
-        clips = clip_turns(keep_two_dominant_speakers(turns), duration, samples)
+        clips = clip_turns(turns, duration, samples)
         smooth_s = time.perf_counter() - smooth_started
         try:
             pieces, load_s, run_s, peak = _transcribe_clips(
@@ -245,7 +215,7 @@ def build_transcript(
         pack_started = time.perf_counter()
         segments = _segments_from_clips(pieces)
         metrics["align_s"] = smooth_s + (time.perf_counter() - pack_started)
-        if not exactly_two_speakers(segments):
+        if not speaker_count_allowed(segments):
             raise SpeechFailed("speaker_count")
         return segments
     except SpeechFailed as error:
@@ -295,7 +265,8 @@ def normalize_command(ffmpeg: str, source: str, dest: str) -> list[str]:
 
 def smooth_turns(turns: list[dict]) -> list[dict]:
     merged = _merge_same_speaker(_prepared_turns(turns))
-    return _merge_same_speaker(_absorb_micro_turns(merged))
+    absorbed = _merge_same_speaker(_absorb_micro_turns(merged))
+    return _drop_isolated_noise(absorbed)
 
 
 def clip_turns(turns: list[dict], duration: float, samples=None) -> list[dict]:
@@ -565,7 +536,26 @@ def _max_no_speech_prob(segments: object) -> float | None:
     return max(scores)
 
 
+def _is_silence_hallucination(segments: object) -> bool:
+    if not isinstance(segments, list):
+        return False
+    for item in segments:
+        if not isinstance(item, dict):
+            continue
+        no_speech = item.get("no_speech_prob")
+        logprob = item.get("avg_logprob")
+        if isinstance(no_speech, bool) or not isinstance(no_speech, (int, float)):
+            continue
+        if isinstance(logprob, bool) or not isinstance(logprob, (int, float)):
+            continue
+        if float(no_speech) > WHISPER_SILENCE_NO_SPEECH and float(logprob) < WHISPER_SILENCE_LOGPROB:
+            return True
+    return False
+
+
 def _is_rejected_text(text: str, segments: object) -> bool:
+    if _is_silence_hallucination(segments):
+        return True
     no_speech = _max_no_speech_prob(segments)
     if no_speech is not None and no_speech > WHISPER_HALLUCINATION_NO_SPEECH:
         return True
@@ -665,6 +655,26 @@ def _merge_same_speaker(turns: list[dict]) -> list[dict]:
             continue
         merged.append(dict(turn))
     return merged
+
+
+def _drop_isolated_noise(turns: list[dict]) -> list[dict]:
+    kept: list[dict] = []
+    for index, turn in enumerate(turns):
+        duration = round(turn["end"] - turn["start"], 3)
+        if duration < TURN_NOISE_S and not _same_speaker_continues(turns, index):
+            continue
+        kept.append(dict(turn))
+    return kept
+
+
+def _same_speaker_continues(turns: list[dict], index: int) -> bool:
+    turn = turns[index]
+    for later in turns[index + 1 :]:
+        if later["speaker"] != turn["speaker"]:
+            continue
+        gap = round(later["start"] - turn["end"], 3)
+        return gap <= TURN_MERGE_GAP_S
+    return False
 
 
 def _absorb_micro_turns(turns: list[dict]) -> list[dict]:
@@ -851,16 +861,11 @@ def _move_pipeline(pipeline, torch, device: str) -> None:
 
 
 def _run_diarization(pipeline, audio):
-    try:
-        return pipeline(audio, num_speakers=DIARIZATION_NUM_SPEAKERS)
-    except TypeError as error:
-        if "num_speakers" not in str(error):
-            raise
-        return pipeline(
-            audio,
-            min_speakers=DIARIZATION_MIN_SPEAKERS,
-            max_speakers=DIARIZATION_MAX_SPEAKERS,
-        )
+    return pipeline(
+        audio,
+        min_speakers=DIARIZATION_MIN_SPEAKERS,
+        max_speakers=DIARIZATION_MAX_SPEAKERS,
+    )
 
 
 def _log_speech_metrics(call_id: str, metrics: dict, segments: list[dict]) -> None:

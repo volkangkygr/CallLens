@@ -4,7 +4,9 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from api.deps import get_current_reviewer
 from schemas.auth import MeResponse
+from schemas.coaching import CoachingSummaryResponse
 from schemas.representative import RepresentativeCreate, RepresentativeResponse, RepresentativeUpdate
+from services.coaching_summary import CoachingUnavailable, create_coaching_summary
 from services.representatives import (
     RepresentativeRejected,
     create_representative,
@@ -40,6 +42,22 @@ async def post_representative(
         raise HTTPException(status_code=error.status_code, detail=error.detail) from None
     except Exception:
         logger.error("errorCategory=representative_create_failed")
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.post("/{rep_id}/coaching-summary", response_model=CoachingSummaryResponse)
+async def post_coaching_summary(
+    rep_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CoachingSummaryResponse:
+    try:
+        return create_coaching_summary(reviewer.companyId, rep_id)
+    except RepresentativeRejected as error:
+        raise HTTPException(status_code=error.status_code, detail=error.detail) from None
+    except CoachingUnavailable as error:
+        raise HTTPException(status_code=503, detail=str(error)) from None
+    except Exception:
+        logger.error("errorCategory=coaching_summary_failed")
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
 
 

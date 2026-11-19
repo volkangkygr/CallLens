@@ -6,6 +6,7 @@ from firebase_admin import firestore
 from core.firebase import get_firestore
 from repositories.evaluations import evaluation_id_for
 from repositories.representatives import representative_is_active, resolve_representative_name
+from services.call_signals import call_signal_view
 from services.csat_rules import csat_view
 
 
@@ -55,6 +56,15 @@ def _csat_updated(value: object) -> str | None:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc).isoformat()
     return value.isoformat()
+
+
+def _override_count(data: dict) -> int | None:
+    flag = data.get("isManuallyOverridden")
+    if flag is True:
+        return 1
+    if flag is False:
+        return 0
+    return None
 
 
 def _number(value: object) -> float | None:
@@ -155,6 +165,7 @@ def commit_accepted_call(
                     "questionId": question_id,
                     "text": text,
                     "version": version,
+                    "knockout": question.get("knockout") is True,
                 },
             )
         transaction.set(
@@ -249,7 +260,9 @@ def list_call_records(company_id: str, *, include_overlay: bool = True) -> list[
                 "aiScore": overlay["aiScore"],
                 "finalScore": current_score,
                 "isManuallyOverridden": overlay["isManuallyOverridden"],
+        "manualOverrideCount": _override_count(data),
                 **csat_view(data, updated_at=_csat_updated(data.get("csatUpdatedAt"))),
+                **call_signal_view(data),
             }
         )
 
@@ -296,8 +309,12 @@ def read_call_summary(company_id: str, call_id: str) -> dict | None:
     data = document.to_dict() or {}
     if data.get("companyId") != company_id or data.get("processingStatus") == "Deleting":
         return None
+    return summary_payload(call_id, data)
+
+
+def summary_payload(call_id: str, data: dict) -> dict | None:
     status = data.get("processingStatus")
-    if not isinstance(status, str):
+    if not isinstance(status, str) or status == "Deleting":
         return None
     stage = data.get("processingStage")
     evaluation_status = data.get("evaluationStatus")
@@ -318,6 +335,8 @@ def read_call_summary(company_id: str, call_id: str) -> dict | None:
         "csatScore": view["csatScore"],
         "csatCount": view["csatCount"],
         "csatMismatchFlag": view["csatMismatchFlag"],
+        "manualOverrideCount": _override_count(data),
+        **call_signal_view(data),
     }
 
 

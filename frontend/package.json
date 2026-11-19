@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "node --test src/audioSync.test.js",
+    "test": "node --test src/audioSync.test.js src/callFilter.test.js src/csvExport.test.js src/bulkUpload.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

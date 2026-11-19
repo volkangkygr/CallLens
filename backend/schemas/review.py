@@ -21,6 +21,7 @@ class QuestionSnapshotResponse(BaseModel):
     questionId: str
     text: str
     version: int
+    knockout: bool = False
 
 
 class EvaluationItemResponse(BaseModel):
@@ -71,6 +72,9 @@ class CallDetailResponse(BaseModel):
     csatLastComment: str | None = None
     csatUpdatedAt: str | None = None
     csatMismatchFlag: bool = False
+    knockoutFailed: bool = False
+    sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
+    escalationRisk: bool = False
     csatComments: list[str] = []
     segments: list[SegmentResponse]
     questions: list[QuestionSnapshotResponse]

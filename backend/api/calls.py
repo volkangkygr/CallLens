@@ -6,6 +6,7 @@ from fastapi.responses import FileResponse
 
 from api.deps import get_current_reviewer
 from schemas.auth import MeResponse
+from schemas.bulk import BulkFileResult, BulkUploadResponse
 from schemas.calls import CallResponse, CallSummaryResponse
 from schemas.csat import CsatLinkResponse
 from schemas.review import CallDetailResponse, DecisionWrite, NoteWrite, RevertWrite, RolesWrite
@@ -88,6 +89,60 @@ async def post_call(
     finally:
         if temp_path is not None:
             temp_path.unlink(missing_ok=True)
+
+
+@router.post("/batch", response_model=BulkUploadResponse)
+async def post_calls_batch(
+    reviewer: MeResponse = Depends(get_current_reviewer),
+    files: list[UploadFile] = File(...),
+    callDate: str = Form(""),
+    representativeId: str = Form(""),
+    representativeName: str = Form(""),
+) -> BulkUploadResponse:
+    if not files:
+        raise HTTPException(status_code=422, detail=MSG_FILE)
+    queued: list[BulkFileResult] = []
+    rejected: list[BulkFileResult] = []
+    for upload in files:
+        filename = upload.filename or "dosya"
+        temp_path: Path | None = None
+        try:
+            if not upload.filename:
+                raise UploadRejected(MSG_FILE)
+            parsed = parse_upload_fields(
+                reviewer.companyId,
+                reviewer.uid,
+                callDate,
+                representativeId,
+                representativeName,
+                upload.filename,
+            )
+            temp_path = new_incoming_path()
+            copy_limited(upload.file, temp_path)
+            inspect_audio(temp_path, parsed.extension)
+            prepared = prepare_upload(parsed)
+            saved = store_upload(prepared, temp_path)
+            temp_path = None
+            queued.append(
+                BulkFileResult(
+                    filename=filename,
+                    accepted=True,
+                    callId=saved.callId,
+                )
+            )
+        except UploadRejected as error:
+            rejected.append(
+                BulkFileResult(filename=filename, accepted=False, detail=error.detail)
+            )
+        except Exception:
+            logger.error("errorCategory=call_batch_failed")
+            rejected.append(
+                BulkFileResult(filename=filename, accepted=False, detail=_UNAVAILABLE)
+            )
+        finally:
+            if temp_path is not None:
+                temp_path.unlink(missing_ok=True)
+    return BulkUploadResponse(queued=queued, rejected=rejected)
 
 
 @router.post("/{call_id}/retry", response_model=CallResponse)

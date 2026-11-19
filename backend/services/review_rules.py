@@ -1,5 +1,9 @@
+from services.call_signals import cleared_signal_update
+
 CUSTOMER = "Customer"
 REPRESENTATIVE = "Representative"
+MIN_SPEAKERS = 2
+MAX_SPEAKERS = 4
 ANSWERED = { "Yes", "No" }
 AI_FIELDS = (
     "aiAnswer",
@@ -12,16 +16,27 @@ OPEN_TASK_STATES = {"Pending", "Active"}
 ROLE_STATUSES = {"Role Review", "Completed", "Failed"}
 
 
+def speaker_count_allowed(count: int) -> bool:
+    return MIN_SPEAKERS <= count <= MAX_SPEAKERS
+
+
+def valid_role_map(assignments: dict[str, str]) -> bool:
+    if not speaker_count_allowed(len(assignments)):
+        return False
+    values = list(assignments.values())
+    return values.count(REPRESENTATIVE) == 1 and values.count(CUSTOMER) == len(values) - 1
+
+
 def normalize_role_assignments(
     labels: set[str],
     assignments: dict[str, str],
 ) -> dict[str, str] | None:
-    if len(labels) != 2 or set(assignments) != labels:
+    if not speaker_count_allowed(len(labels)) or set(assignments) != labels:
         return None
-    values = [assignments[label] for label in labels]
-    if values.count(CUSTOMER) != 1 or values.count(REPRESENTATIVE) != 1:
+    chosen = {label: assignments[label] for label in labels}
+    if not valid_role_map(chosen):
         return None
-    return {label: assignments[label] for label in sorted(labels)}
+    return {label: chosen[label] for label in sorted(labels)}
 
 
 def role_change_allowed(
@@ -29,7 +44,7 @@ def role_change_allowed(
     processing_stage: str | None,
     labels: set[str],
 ) -> bool:
-    if processing_status not in ROLE_STATUSES or len(labels) != 2:
+    if processing_status not in ROLE_STATUSES or not speaker_count_allowed(len(labels)):
         return False
     if processing_status == "Failed" and processing_stage != "evaluation":
         return False
@@ -66,6 +81,7 @@ def role_call_update(revision: int, roles: dict[str, str]) -> dict:
         "originalScore": None,
         "evaluationStatus": None,
         "csatMismatchFlag": False,
+        **cleared_signal_update(),
         "errorCategory": None,
         "errorMessage": None,
         "isManuallyOverridden": False,
@@ -97,6 +113,7 @@ def deletion_call_update() -> dict:
         "processingStatus": "Deleting",
         "currentScore": None,
         "evaluationStatus": None,
+        **cleared_signal_update(),
         "isManuallyOverridden": False,
         "lastOverriddenBy": None,
         "lastOverriddenAt": None,

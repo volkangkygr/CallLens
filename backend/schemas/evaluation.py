@@ -1,6 +1,8 @@
 from typing import Literal, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+SENTIMENTS = {"positive", "neutral", "negative", "angry"}
 
 
 class EvidenceQuote(BaseModel):
@@ -27,6 +29,22 @@ class QuestionResult(BaseModel):
 class ModelEvaluation(BaseModel):
     speakerRoles: list[SpeakerRoleAssignment]
     items: list[QuestionResult]
+    sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
+    escalationRisk: bool = False
+
+    @field_validator("sentiment", mode="before")
+    @classmethod
+    def _optional_sentiment(cls, value: object) -> object:
+        if value is None or value == "":
+            return None
+        if isinstance(value, str) and value in SENTIMENTS:
+            return value
+        return None
+
+    @field_validator("escalationRisk", mode="before")
+    @classmethod
+    def _optional_escalation(cls, value: object) -> bool:
+        return value is True
 
 
 class PreparedItem(NamedTuple):
@@ -45,3 +63,6 @@ class PreparedEvaluation(NamedTuple):
     original_score: float | None
     current_score: float | None
     status: str
+    sentiment: str | None = None
+    escalation_risk: bool = False
+    knockout_failed: bool = False

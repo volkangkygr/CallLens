@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -15,6 +17,10 @@ class CallSummaryResponse(BaseModel):
     csatScore: float | None = None
     csatCount: int = 0
     csatMismatchFlag: bool = False
+    manualOverrideCount: int | None = None
+    knockoutFailed: bool = False
+    sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
+    escalationRisk: bool = False
 
 
 class CallResponse(BaseModel):
@@ -31,9 +37,13 @@ class CallResponse(BaseModel):
     aiScore: float | None = None
     finalScore: float | None = None
     isManuallyOverridden: bool = False
+    manualOverrideCount: int | None = None
     csatScore: float | None = None
     csatCount: int = 0
     csatLastScore: int | None = None
     csatLastComment: str | None = None
     csatUpdatedAt: str | None = None
     csatMismatchFlag: bool = False
+    knockoutFailed: bool = False
+    sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
+    escalationRisk: bool = False

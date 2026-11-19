@@ -91,6 +91,53 @@ class RoleChangeTests(unittest.TestCase):
         )
         self.assertIsNone(normalize_role_assignments({"SPEAKER_00"}, {"SPEAKER_00": "Customer"}))
 
+    def test_one_representative_and_several_customers_are_valid(self):
+        labels = {"SPEAKER_00", "SPEAKER_01", "SPEAKER_02"}
+        assigned = normalize_role_assignments(
+            labels,
+            {
+                "SPEAKER_00": "Representative",
+                "SPEAKER_01": "Customer",
+                "SPEAKER_02": "Customer",
+            },
+        )
+        self.assertEqual(
+            assigned,
+            {
+                "SPEAKER_00": "Representative",
+                "SPEAKER_01": "Customer",
+                "SPEAKER_02": "Customer",
+            },
+        )
+        self.assertIsNone(
+            normalize_role_assignments(
+                labels,
+                {
+                    "SPEAKER_00": "Representative",
+                    "SPEAKER_01": "Representative",
+                    "SPEAKER_02": "Customer",
+                },
+            )
+        )
+        self.assertIsNone(
+            normalize_role_assignments(
+                labels,
+                {
+                    "SPEAKER_00": "Customer",
+                    "SPEAKER_01": "Customer",
+                    "SPEAKER_02": "Customer",
+                },
+            )
+        )
+        self.assertTrue(role_change_allowed("Role Review", "evaluation", labels))
+        self.assertFalse(
+            role_change_allowed(
+                "Completed",
+                "evaluation",
+                {"SPEAKER_00", "SPEAKER_01", "SPEAKER_02", "SPEAKER_03", "SPEAKER_04"},
+            )
+        )
+
     def test_role_change_needs_a_saved_two_speaker_transcript(self):
         self.assertTrue(role_change_allowed("Role Review", "evaluation", LABELS))
         self.assertTrue(role_change_allowed("Completed", "evaluation", LABELS))

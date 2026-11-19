@@ -28,14 +28,21 @@ def list_questions(company_id: str) -> list[QuestionResponse]:
     ]
 
 
-def create_question(company_id: str, text: str) -> QuestionResponse:
+def create_question(company_id: str, text: str, knockout: bool = False) -> QuestionResponse:
     cleaned = _clean_text(text)
-    return QuestionResponse.model_validate(create_question_record(company_id, cleaned))
+    return QuestionResponse.model_validate(
+        create_question_record(company_id, cleaned, knockout is True)
+    )
 
 
-def update_question(company_id: str, question_id: str, text: str) -> QuestionResponse:
+def update_question(
+    company_id: str,
+    question_id: str,
+    text: str,
+    knockout: bool = False,
+) -> QuestionResponse:
     cleaned = _clean_text(text)
-    updated = update_question_record(company_id, question_id, cleaned)
+    updated = update_question_record(company_id, question_id, cleaned, knockout is True)
     if updated is None:
         raise QuestionNotFoundError
     return QuestionResponse.model_validate(updated)

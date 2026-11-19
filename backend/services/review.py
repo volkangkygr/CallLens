@@ -22,7 +22,7 @@ from workers.wake import request_worker_wake
 MSG_REASON_LONG = "Düzeltme gerekçesi en fazla 300 karakter olabilir."
 MSG_NO_EVALUATION = "Değerlendirme bulunamadı."
 MSG_DECISION_STALE = "Bu değerlendirme kalemi güncel değil."
-MSG_ROLES = "Tam olarak bir müşteri ve bir temsilci rolü seçin."
+MSG_ROLES = "Tam olarak bir temsilci ve en az bir müşteri seçin."
 MSG_ROLES_STATE = "Bu çağrıda konuşmacı rolleri düzeltilemez."
 MSG_NOTE_BLANK = "Not metni boş olamaz."
 MSG_NOTE_LONG = "Not en fazla 4000 karakter olabilir."

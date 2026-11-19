@@ -11,6 +11,12 @@ class ScoredItem(NamedTuple):
     uncertainty_flag: bool
 
 
+class KnockoutItem(NamedTuple):
+    knockout: bool
+    ai_answer: str
+    reviewer_decision: str | None
+
+
 def effective_answer(ai_answer: str, reviewer_decision: str | None) -> str | None:
     if reviewer_decision in ANSWERED:
         return reviewer_decision
@@ -40,6 +46,15 @@ def current_score(items: list[ScoredItem]) -> float | None:
         if answer is not None
     ]
     return score_answers(effective)
+
+
+def knockout_failed(items: list[KnockoutItem]) -> bool:
+    for item in items:
+        if item.knockout is not True:
+            continue
+        if effective_answer(item.ai_answer, item.reviewer_decision) == NO:
+            return True
+    return False
 
 
 def evaluation_status(items: list[ScoredItem]) -> str:

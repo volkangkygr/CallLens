@@ -79,8 +79,8 @@ Ek kurallar:
 - Evet, başarılı davranışı temsil eder. Sorular eşit ağırlıklıdır. Olumlu ifade arayüzde anlatılır; otomatik denetlenmez (FR-03, NFR-03).
 - Yükleme kabulü için şirkette en az bir güncel soru olmalıdır (UC-04 PRE-2). Kabul anında anlık kopya yazılır, sonra işlem kuyruğa girer. İstek, değerlendirme bitene kadar açık tutulmaz.
 - Temsilci kimliği şirket içinde varsa mevcut kayıt kullanılır. Yüklemede mevcut temsilci seçilir veya yeni kimlik ve ad girilir (FR-05).
-- Segmentlerde tam iki konuşmacı etiketi yoksa çağrı değerlendirilmez; açıklamayla `Failed` olur (FR-06).
-- Geçerli rol ataması bir `Customer` ve bir `Representative` içerir ve aynı konuşmacının bütün segmentlerine uygulanır (Şekil 19).
+- Segmentlerde 2, 3 veya 4 konuşmacı etiketi yoksa çağrı değerlendirilmez; açıklamayla `Failed` olur (FR-06, Faz 15).
+- Geçerli rol ataması tam bir `Representative` ve en az bir `Customer` içerir. Fazla konuşmacı `Customer` olur. Temsilci sayısı 1 değilse çağrı `Role Review` olur. Rol, aynı konuşmacının bütün segmentlerine uygulanır (Şekil 19).
 - Genel not puanı değiştirmez. Rol değişiminde ve yeniden denemede kalır (UC-08).
 - Rol değiştirme ve çağrı silme, silinecek içeriği söyleyen bir onay ister. Vazgeçmek kayıtlı veriyi değiştirmez (NFR-03).
 

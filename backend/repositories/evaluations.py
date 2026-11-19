@@ -5,6 +5,7 @@ from firebase_admin import firestore
 from core.firebase import get_firestore
 from repositories.tasks import TaskWork, write_gate
 from schemas.evaluation import PreparedEvaluation
+from services.call_signals import cleared_signal_update, evaluation_signal_update
 from services.csat_rules import mismatch_update
 from services.processing_time import processing_durations
 
@@ -130,6 +131,11 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
                 "currentScore": prepared.current_score,
                 "originalScore": prepared.original_score,
                 "isManuallyOverridden": False,
+                **evaluation_signal_update(
+                    prepared.sentiment,
+                    prepared.escalation_risk,
+                    prepared.knockout_failed,
+                ),
                 **mismatch_update(call, prepared.current_score),
                 "lastOverriddenBy": None,
                 "lastOverriddenAt": None,
@@ -191,6 +197,7 @@ def fail_evaluation(
                 "errorMessage": stored_message,
                 "evaluationStatus": None,
                 "currentScore": None,
+                **cleared_signal_update(),
                 **mismatch_update(call, None),
             },
         )
@@ -233,6 +240,7 @@ def complete_role_review(work: TaskWork, message: str) -> str:
                 "errorMessage": stored_message,
                 "evaluationStatus": None,
                 "currentScore": None,
+                **cleared_signal_update(),
                 **mismatch_update(call, None),
             },
         )

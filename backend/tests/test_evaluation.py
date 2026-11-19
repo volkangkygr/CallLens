@@ -213,13 +213,45 @@ class ModelOutputTests(unittest.TestCase):
             assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
         self.assertEqual(caught.exception.category, "evaluation_failed")
 
-    def test_quote_outside_the_transcript_is_rejected(self):
+    def test_customer_segment_and_inexact_quote_are_kept(self):
         payload = model([("S-001", "Yes")])
-        payload.items[0].evidence[0].quote = "bu cümle dökümde yok"
-        questions = [QUESTIONS[0]]
+        payload.items[0].evidence[0].segmentId = "SEG-002"
+        payload.items[0].evidence[0].quote = "Faturami kontrol eder misiniz"
+        assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        self.assertEqual(assessment.kind, "ready")
+        self.assertEqual(
+            assessment.evaluation.items[0].evidence[0],
+            ("SEG-002", "Faturamı kontrol eder misiniz?"),
+        )
+        long_text = "Müşteri " + ("hakaret " * 80)
+        long_segments = [
+            dict(SEGMENTS[0]),
+            dict(SEGMENTS[1], text=long_text),
+        ]
+        payload.items[0].evidence[0].quote = "bu alıntı segmentte yok"
+        assessment = assess_model_output(payload, long_segments, [QUESTIONS[0]])
+        self.assertEqual(
+            assessment.evaluation.items[0].evidence[0][1],
+            long_text[:240],
+        )
+
+    def test_unknown_segment_id_is_rejected(self):
+        payload = model([("S-001", "Yes")])
+        payload.items[0].evidence[0].segmentId = "SEG-404"
         with self.assertRaises(EvaluationRejected) as caught:
-            assess_model_output(payload, SEGMENTS, questions)
-        self.assertEqual(caught.exception.category, "evaluation_failed")
+            assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        self.assertEqual(caught.exception.error_type, "ModelOutput")
+        self.assertEqual(caught.exception.error_detail, "evidence")
+
+    def test_quote_with_collapsed_whitespace_uses_the_transcript_slice(self):
+        payload = model([("S-001", "Yes")])
+        payload.items[0].evidence[0].quote = "size   nasıl yardımcı olabilirim"
+        assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        self.assertEqual(assessment.kind, "ready")
+        self.assertEqual(
+            assessment.evaluation.items[0].evidence[0][1],
+            "size nasıl yardımcı olabilirim",
+        )
 
     def test_single_role_goes_to_role_review(self):
         payload = model(
@@ -645,12 +677,129 @@ class ModelOutputTests(unittest.TestCase):
         self.assertEqual([call["model"] for call in seen], ["gemini-3.5-flash"])
         self.assertEqual(caught.exception.error_detail, "HTTP_400_INVALID_ARGUMENT")
 
+    def test_server_errors_fall_back_to_the_next_model(self):
+        class Unavailable(Exception):
+            def __init__(self, code: int, status: str) -> None:
+                self.code = code
+                self.status = status
+                super().__init__(f"{code} {status}")
+
+        for code, status in (
+            (503, "UNAVAILABLE"),
+            (504, "DEADLINE_EXCEEDED"),
+            (500, "INTERNAL"),
+        ):
+            result, seen = _switch_models([Unavailable(code, status)])
+            self.assertEqual(result.items[0].questionId, "S-001")
+            self.assertEqual(
+                [call["model"] for call in seen],
+                ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
+            )
+
+    def test_server_error_falls_back_for_schema_json(self):
+        from pydantic import BaseModel
+
+        from workers.evaluation import generate_json
+
+        class Note(BaseModel):
+            text: str
+
+        class Unavailable(Exception):
+            def __init__(self) -> None:
+                self.code = 503
+                self.status = "UNAVAILABLE"
+                super().__init__("503 UNAVAILABLE")
+
+        seen: list[dict] = []
+
+        def generate_content(**kwargs):
+            seen.append(kwargs)
+            if len(seen) == 1:
+                raise Unavailable()
+
+            class Response:
+                parsed = Note(text="kısa not")
+                text = None
+
+            return Response()
+
+        with (
+            patch("google.genai.Client") as client,
+            patch("workers.evaluation.settings") as settings,
+        ):
+            settings.gemini_timeout_seconds = 90
+            settings.gemini_api_key = ""
+            client.return_value.models.generate_content.side_effect = generate_content
+            parsed = generate_json("özet", Note, "secret-key", "gemini-3.5-flash")
+        self.assertEqual(parsed.text, "kısa not")
+        self.assertEqual(
+            [call["model"] for call in seen],
+            ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
+        )
+
+    def test_three_speakers_with_one_representative_are_ready(self):
+        segments = [
+            dict(SEGMENTS[0]),
+            dict(SEGMENTS[1]),
+            {
+                "segmentId": "SEG-003",
+                "order": 3,
+                "speakerLabel": "SPEAKER_02",
+                "startTime": 2.0,
+                "endTime": 3.0,
+                "text": "ben de buradayım",
+            },
+        ]
+        self.assertIsNotNone(normalize_segments(segments))
+        payload = model(
+            [("S-001", "Yes")],
+            roles=[
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_00", role="Representative"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_01", role="Customer"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_02", role="Customer"),
+            ],
+        )
+        assessment = assess_model_output(payload, segments, [QUESTIONS[0]])
+        self.assertEqual(assessment.kind, "ready")
+        self.assertEqual(
+            assessment.evaluation.speaker_roles,
+            {
+                "SPEAKER_00": "Representative",
+                "SPEAKER_01": "Customer",
+                "SPEAKER_02": "Customer",
+            },
+        )
+        two_agents = model(
+            [("S-001", "Yes")],
+            roles=[
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_00", role="Representative"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_01", role="Representative"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_02", role="Customer"),
+            ],
+        )
+        review = assess_model_output(two_agents, segments, [QUESTIONS[0]])
+        self.assertEqual(review.kind, "role_review")
+        no_agent = model(
+            [("S-001", "Yes")],
+            roles=[
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_00", role="Customer"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_01", role="Customer"),
+                SpeakerRoleAssignment(speakerLabel="SPEAKER_02", role="Customer"),
+            ],
+        )
+        self.assertEqual(assess_model_output(no_agent, segments, [QUESTIONS[0]]).kind, "role_review")
+        prompt = build_prompt(segments, [QUESTIONS[0]])
+        self.assertIn("Fazla konuşmacı Customer olur", prompt)
+
     def test_invalid_segment_id_is_retried_once_with_a_corrective_prompt(self):
         bad = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
         bad.items[0].evidence[0].segmentId = "SEG-404"
         good = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
         prompt = build_prompt(SEGMENTS, QUESTIONS, corrective=True)
-        self.assertIn("tam bir Customer ve tam bir Representative", prompt)
+        self.assertIn(
+            "tam bir Representative ve en az bir Customer",
+            prompt,
+        )
         self.assertIn("evidence.segmentId yalnızca yukarıdaki segment kimliklerinden biri olsun.", prompt)
         self.assertIn("evidence.quote ilgili segment metninin birebir alt dizisi olsun.", prompt)
         confirmed = build_prompt(

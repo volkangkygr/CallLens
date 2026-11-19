@@ -10,7 +10,7 @@ logger = logging.getLogger(__name__)
 
 MESSAGES = {
     "speech_processing": "Konuşma işlenemedi. Yeniden deneyebilirsiniz.",
-    "speaker_count": "Kayıtta tam iki konuşmacı bulunamadı. Değerlendirme başlatılmadı.",
+    "speaker_count": "Kayıtta 2 ile 4 arasında konuşmacı bulunamadı. Değerlendirme başlatılmadı.",
     "audio_missing": "Ses dosyası bulunamadı.",
     "diarization_config": "Konuşmacı ayrıştırma yapılandırması eksik.",
 }

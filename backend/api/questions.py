@@ -37,7 +37,7 @@ async def post_question(
     reviewer: MeResponse = Depends(get_current_reviewer),
 ) -> QuestionResponse:
     try:
-        return create_question(reviewer.companyId, body.text)
+        return create_question(reviewer.companyId, body.text, body.knockout)
     except BlankQuestionError:
         raise HTTPException(status_code=422, detail=_BLANK) from None
     except Exception:
@@ -52,7 +52,7 @@ async def put_question(
     reviewer: MeResponse = Depends(get_current_reviewer),
 ) -> QuestionResponse:
     try:
-        return update_question(reviewer.companyId, question_id, body.text)
+        return update_question(reviewer.companyId, question_id, body.text, body.knockout)
     except BlankQuestionError:
         raise HTTPException(status_code=422, detail=_BLANK) from None
     except QuestionNotFoundError:

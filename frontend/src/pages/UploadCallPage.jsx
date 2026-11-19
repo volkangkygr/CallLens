@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { apiRequest, apiUpload } from "../api";
+import { classifyLocalFile } from "../bulkUpload";
 
 export default function UploadCallPage() {
   const { user } = useOutletContext();
@@ -12,7 +13,8 @@ export default function UploadCallPage() {
   const [saving, setSaving] = useState(false);
   const [representativeId, setRepresentativeId] = useState("");
   const [callDate, setCallDate] = useState("");
-  const [file, setFile] = useState(null);
+  const [files, setFiles] = useState([]);
+  const [report, setReport] = useState(null);
 
   useEffect(() => {
     let active = true;
@@ -47,6 +49,7 @@ export default function UploadCallPage() {
   async function handleSubmit(event) {
     event.preventDefault();
     setFormError("");
+    setReport(null);
     if (!representativeId) {
       setFormError("Aktif bir temsilci seçin.");
       return;
@@ -55,8 +58,22 @@ export default function UploadCallPage() {
       setFormError("Çağrı tarihi gerekli.");
       return;
     }
-    if (!file) {
+    if (files.length === 0) {
       setFormError("Bir ses dosyası seçin.");
+      return;
+    }
+    const localRejected = [];
+    const accepted = [];
+    for (const file of files) {
+      const row = classifyLocalFile(file);
+      if (row.accepted) {
+        accepted.push(file);
+      } else {
+        localRejected.push(row);
+      }
+    }
+    if (accepted.length === 0) {
+      setReport({ queued: [], rejected: localRejected });
       return;
     }
     setSaving(true);
@@ -65,9 +82,15 @@ export default function UploadCallPage() {
       const formData = new FormData();
       formData.append("callDate", callDate);
       formData.append("representativeId", representativeId);
-      formData.append("file", file);
-      await apiUpload("/api/calls", { token, formData });
-      navigate("/calls");
+      for (const file of accepted) {
+        formData.append("files", file);
+      }
+      const result = await apiUpload("/api/calls/batch", { token, formData });
+      setReport({
+        queued: result.queued ?? [],
+        rejected: [...localRejected, ...(result.rejected ?? [])],
+      });
+      setFiles([]);
     } catch (error) {
       setFormError(error.message || "Çağrı yüklenemedi.");
     } finally {
@@ -84,8 +107,9 @@ export default function UploadCallPage() {
         </Link>
       </div>
       <p className="mt-3 rounded-md border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        Tek bir dosya yükleyin. Desteklenen biçim MP3 veya WAV’tır. Boyut en fazla 50 MB,
-        süre en fazla 10 dakikadır. Kayıt iki konuşmacılı olmalıdır.
+        Bir veya daha fazla dosya seçin. Her dosya ayrı çağrı olarak sıraya girer ve tek tek
+        işlenir. Desteklenen biçim MP3 veya WAV’tır. Boyut en fazla 50 MB, süre en fazla 10
+        dakikadır. Kayıt iki konuşmacılı olmalıdır.
       </p>
 
       {pageError ? (
@@ -138,10 +162,18 @@ export default function UploadCallPage() {
           <input
             id="call-file"
             type="file"
+            multiple
             accept=".mp3,.wav,audio/mpeg,audio/wav"
-            onChange={(event) => setFile(event.target.files?.[0] ?? null)}
+            onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
             className="mt-1 block w-full text-sm text-slate-700"
           />
+          {files.length > 0 ? (
+            <ul className="mt-2 text-sm text-slate-700">
+              {files.map((file) => (
+                <li key={`${file.name}-${file.size}`}>{file.name}</li>
+              ))}
+            </ul>
+          ) : null}
 
           {formError ? (
             <p className="mt-4 text-sm text-red-700" role="alert">
@@ -154,10 +186,46 @@ export default function UploadCallPage() {
             disabled={saving || representatives.length === 0}
             className="mt-6 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
           >
-            Yükle
+            {saving ? "Sıraya alınıyor" : "Yükle"}
           </button>
+          {report ? <UploadReport report={report} onOpenCalls={() => navigate("/calls")} /> : null}
         </form>
       ) : null}
     </section>
+  );
+}
+
+function UploadReport({ report, onOpenCalls }) {
+  return (
+    <div className="mt-6 border-t border-slate-200 pt-4">
+      <h2 className="text-sm font-semibold text-slate-900">Yükleme özeti</h2>
+      {report.queued.length > 0 ? (
+        <ul className="mt-2 space-y-1 text-sm text-slate-800">
+          {report.queued.map((item) => (
+            <li key={`ok-${item.callId || item.filename}`}>
+              {item.filename}: sıraya alındı{item.callId ? ` (${item.callId})` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {report.rejected.length > 0 ? (
+        <ul className="mt-2 space-y-1 text-sm text-red-800">
+          {report.rejected.map((item) => (
+            <li key={`no-${item.filename}-${item.detail}`}>
+              {item.filename}: {item.detail}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {report.queued.length > 0 ? (
+        <button
+          type="button"
+          onClick={onOpenCalls}
+          className="mt-4 rounded-md border border-slate-300 px-4 py-2 text-sm font-medium"
+        >
+          Çağrı listesine git
+        </button>
+      ) : null}
+    </div>
   );
 }

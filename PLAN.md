@@ -70,3 +70,28 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Veri şeması değişmez. Aktif segment `startTime <= t < endTime` kuralıyla seçilir; çakışmada küçük `order` kazanır. Aralıkta, boş listede ve negatif zamanda seçim yoktur.
 - [x] Çağrı detayında balon ve kanıt tıklaması aynı saniyeye atlar. Çalma ve sarma sırasında aktif balon vurgulanır, segment kimliği görünür ve satır görünür alanda kalır. Ses veya transkript yokken vurgu yoktur.
 - [x] Seçim `frontend/src/audioSync.js` içindedir ve `node --test` ile doğrulanır. Yeni API, Gemini isteği ve Firestore okuması yoktur. Puan ve yoklama aralığı değişmez.
+
+## Faz 11: Çağrı listesi süzgeci ve CSV (v1.2)
+- [x] Çağrı listesi süzgeci bellekteki dizi üzerinde çalışır: metin (`callId`, temsilci adı ve kimliği), durum, temsilci, tarih aralığı. Şirkette çağrı yoksa «Henüz çağrı yok.»; süzgeç boş dönerse «Bu süzgece uyan çağrı yok.» 15 saniyelik `summary=true` yenilemesi seçili süzgeci silmez.
+- [x] Çağrı listesi ve performans temsilci tablosu UTF-8 BOM ve noktalı virgül ile CSV indirir. Formül başlangıcı kaçışlanır. Transkript, not ve kanıt dosyaya girmez.
+- [x] `callFilter.js` ve `csvExport.js` `node --test` ile doğrulanır. Yeni API, Firestore okuması ve yoklama aralığı yoktur.
+
+## Faz 12: Zorunlu kriter (v1.3)
+- [x] Soru kaydına `knockout` eklenir. Eski belgede alan yoksa `false` okunur. Metin aynı kalırsa sürüm artmaz; yalnızca bayrak güncellenir. Çağrı kabulünde anlık kopya bu bayrağı taşır.
+- [x] Geçerli yanıt `No` olan en az bir zorunlu soru çağrıda `knockoutFailed` açar. `currentScore` BR-03 ile kalır. Değerlendirici `Yes` kararı bayrağı kapatır. Rol düzeltmesi ve başarısız adım bayrağı temizler.
+- [x] Çağrı listesi ve detayında **Kritik İhlal** rozeti vardır. Durum süzgecine aynı seçenek eklenir. Liste ve detay yoklama aralığı değişmez.
+
+## Faz 13: Duygu ve eskalasyon (v1.4)
+- [x] Mevcut tek değerlendirme şemasına opsiyonel `sentiment` ve `escalationRisk` eklenir. Eksik veya tanınmayan duygu değerlendirmeyi `Failed` yapmaz. Eski çağrı için yeni Gemini isteği atılmaz.
+- [x] Çağrı belgesinde duygu `Olumlu`, `Nötr`, `Gergin` veya `Öfkeli` rozeti olarak durur. `escalationRisk` **Eskalasyon Riski** etiketidir ve liste süzgecine bağlanır.
+
+## Faz 14: Koçluk özeti ve sıralı toplu yükleme (v1.5)
+- [x] `POST /api/representatives/{rep_id}/coaching-summary` yalnızca düğmeyle çalışır. Son kesin çağrıların sık `No` kriter başlıkları ve CSAT yorumları 4 kademeli Gemini zincirine gider. Tam transkript gitmez. `coachingSummary` ve `coachingSourceCallIds` kaynak kümesi değişmediyse önbellekten döner.
+- [x] Yükleme birden fazla dosya kabul eder. Biçim ve 50 MB sınırı dosya dosya uygulanır. Geçerli dosyalar mevcut tek aktif görev kuyruğuna sırayla yazılır. Özet, sıraya alınan ve reddedilen dosyaları gösterir.
+
+## Faz 15: Saha iyileştirmeleri (v1.6.0)
+- [x] Diyarizasyon `min_speakers=2`, `max_speakers=4` kullanır. `num_speakers=2` ve en uzun iki etikete katlama kalkar. 2, 3 veya 4 konuşmacı değerlendirmeye gider. 1 veya 5+ konuşmacı `Failed` olur.
+- [x] Geçerli rol tam bir `Representative` ve en az bir `Customer` ister. Fazla konuşmacı müşteri olur. Temsilci sayısı 1 değilse çağrı `Role Review` olur ve puan üretilmez. Çağrı detayında 2, 3 veya 4 konuşmacı için aynı seçim kaydedilir.
+- [x] Gemini `500`, `503` ve `504` hataları, `429` ve `404` gibi yedek `flash-lite` modeline düşer. Değerlendirme ve koçluk aynı kapıyı kullanır. `400` ve zaman aşımı yedek modele geçmez.
+- [x] `GET /api/calls/{callId}/summary` `manualOverrideCount`, `knockoutFailed`, `sentiment` ve `escalationRisk` döner. Detay yoklaması bu alanları açık çağrıya yazar; segment listesini yeniden okumaz.
+- [x] 0,35 saniyenin altındaki izole konuşma turu transkriptten çıkar. Aynı konuşmacı sonra devam ediyorsa kısa açılış durur. 0,65 saniyelik açılış birleştirme koruması değişmez.

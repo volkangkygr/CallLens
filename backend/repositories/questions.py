@@ -3,7 +3,7 @@ from firebase_admin import firestore
 from core.firebase import get_firestore
 
 
-def list_question_records(company_id: str) -> list[dict[str, str | int]]:
+def list_question_records(company_id: str) -> list[dict[str, str | int | bool]]:
     database = get_firestore()
     documents = (
         database.collection("companies")
@@ -11,7 +11,7 @@ def list_question_records(company_id: str) -> list[dict[str, str | int]]:
         .collection("questions")
         .stream()
     )
-    items: list[dict[str, str | int]] = []
+    items: list[dict[str, str | int | bool]] = []
     for document in documents:
         data = document.to_dict() or {}
         question_id = data.get("questionId") or document.id
@@ -26,20 +26,25 @@ def list_question_records(company_id: str) -> list[dict[str, str | int]]:
                 "questionId": question_id,
                 "text": text,
                 "currentVersion": version,
+                "knockout": data.get("knockout") is True,
             }
         )
     items.sort(key=lambda item: item["questionId"])
     return items
 
 
-def create_question_record(company_id: str, text: str) -> dict[str, str | int]:
+def create_question_record(
+    company_id: str,
+    text: str,
+    knockout: bool = False,
+) -> dict[str, str | int | bool]:
     database = get_firestore()
     company = database.collection("companies").document(company_id)
     counter_ref = company.collection("counters").document("questions")
     transaction = database.transaction()
 
     @firestore.transactional
-    def _create(transaction: firestore.Transaction) -> dict[str, str | int]:
+    def _create(transaction: firestore.Transaction) -> dict[str, str | int | bool]:
         counter = counter_ref.get(transaction=transaction)
         next_no = 1
         if counter.exists:
@@ -57,6 +62,7 @@ def create_question_record(company_id: str, text: str) -> dict[str, str | int]:
                 "questionId": question_id,
                 "text": text,
                 "currentVersion": 1,
+                "knockout": knockout is True,
                 "createdAt": stamp,
                 "updatedAt": stamp,
             },
@@ -66,6 +72,7 @@ def create_question_record(company_id: str, text: str) -> dict[str, str | int]:
             {
                 "versionNo": 1,
                 "text": text,
+                "knockout": knockout is True,
                 "createdAt": stamp,
             },
         )
@@ -73,6 +80,7 @@ def create_question_record(company_id: str, text: str) -> dict[str, str | int]:
             "questionId": question_id,
             "text": text,
             "currentVersion": 1,
+            "knockout": knockout is True,
         }
 
     return _create(transaction)
@@ -82,7 +90,8 @@ def update_question_record(
     company_id: str,
     question_id: str,
     text: str,
-) -> dict[str, str | int] | None:
+    knockout: bool = False,
+) -> dict[str, str | int | bool] | None:
     database = get_firestore()
     question_ref = (
         database.collection("companies")
@@ -93,7 +102,7 @@ def update_question_record(
     transaction = database.transaction()
 
     @firestore.transactional
-    def _update(transaction: firestore.Transaction) -> dict[str, str | int] | None:
+    def _update(transaction: firestore.Transaction) -> dict[str, str | int | bool] | None:
         snapshot = question_ref.get(transaction=transaction)
         if not snapshot.exists:
             return None
@@ -102,20 +111,41 @@ def update_question_record(
         current_version = data.get("currentVersion")
         if not isinstance(current_text, str) or not isinstance(current_version, int):
             return None
-        if current_text == text:
+        current_knockout = data.get("knockout") is True
+        next_knockout = knockout is True
+        if current_text == text and current_knockout == next_knockout:
             return {
                 "questionId": question_id,
                 "text": current_text,
                 "currentVersion": current_version,
+                "knockout": current_knockout,
+            }
+        stamp = firestore.SERVER_TIMESTAMP
+        if current_text == text:
+            version_ref = question_ref.collection("versions").document(str(current_version))
+            transaction.update(
+                question_ref,
+                {"knockout": next_knockout, "updatedAt": stamp},
+            )
+            transaction.set(
+                version_ref,
+                {"knockout": next_knockout},
+                merge=True,
+            )
+            return {
+                "questionId": question_id,
+                "text": current_text,
+                "currentVersion": current_version,
+                "knockout": next_knockout,
             }
         next_version = current_version + 1
         version_ref = question_ref.collection("versions").document(str(next_version))
-        stamp = firestore.SERVER_TIMESTAMP
         transaction.update(
             question_ref,
             {
                 "text": text,
                 "currentVersion": next_version,
+                "knockout": next_knockout,
                 "updatedAt": stamp,
             },
         )
@@ -124,6 +154,7 @@ def update_question_record(
             {
                 "versionNo": next_version,
                 "text": text,
+                "knockout": next_knockout,
                 "createdAt": stamp,
             },
         )
@@ -131,6 +162,7 @@ def update_question_record(
             "questionId": question_id,
             "text": text,
             "currentVersion": next_version,
+            "knockout": next_knockout,
         }
 
     return _update(transaction)

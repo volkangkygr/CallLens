@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
+import { downloadCsv, performanceToCsv } from "../csvExport";
 import { sameIdentity } from "./CallsPage";
 
 const EMPTY = "Gösterilecek veri yok";
@@ -44,6 +45,9 @@ export default function PerformancePage() {
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [coaching, setCoaching] = useState(null);
+  const [coachingError, setCoachingError] = useState("");
+  const [coachingBusy, setCoachingBusy] = useState(false);
   const refreshRef = useRef(() => {});
 
   useEffect(() => {
@@ -158,6 +162,23 @@ export default function PerformancePage() {
     (item) => item.representativeId === representativeId,
   );
 
+  async function requestCoaching(repId) {
+    setCoachingBusy(true);
+    setCoachingError("");
+    try {
+      const token = await user.getIdToken();
+      const body = await apiRequest(`/api/representatives/${repId}/coaching-summary`, {
+        token,
+        method: "POST",
+      });
+      setCoaching(body);
+    } catch (error) {
+      setCoachingError(error.message || "Koçluk özeti oluşturulamadı. Lütfen tekrar deneyin.");
+    } finally {
+      setCoachingBusy(false);
+    }
+  }
+
   return (
     <section>
       <div className="flex items-center justify-between gap-4">
@@ -182,7 +203,11 @@ export default function PerformancePage() {
       <select
         id="representative"
         value={representativeId}
-        onChange={(event) => setRepresentativeId(event.target.value)}
+        onChange={(event) => {
+          setRepresentativeId(event.target.value);
+          setCoaching(null);
+          setCoachingError("");
+        }}
         className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
       >
         <option value="">Tüm şirket</option>
@@ -198,6 +223,39 @@ export default function PerformancePage() {
         Seçim çağrı puanlarını ve ölçütleri daraltır. Karşılaştırma grafiği ve temsilci tablosu tüm şirketi
         gösterir.
       </p>
+      {representativeId ? (
+        <section className="mt-4 max-w-3xl rounded-lg bg-white p-4 shadow-sm">
+          <h2 className="text-lg font-semibold">AI koçluk özeti</h2>
+          <p className="mt-1 text-sm text-slate-600">
+            Özet yalnızca bu düğmeyle üretilir. Kaynak çağrılar değişmediyse kayıtlı özet kullanılır.
+          </p>
+          <button
+            type="button"
+            onClick={() => requestCoaching(representativeId)}
+            disabled={coachingBusy}
+            className="mt-3 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+          >
+            {coachingBusy ? "Oluşturuluyor" : "AI Koçluk Özeti Oluştur"}
+          </button>
+          {coachingError ? (
+            <p className="mt-3 text-sm text-red-700" role="alert">
+              {coachingError}
+            </p>
+          ) : null}
+          {coaching ? (
+            <div className="mt-3">
+              <ul className="list-disc space-y-1 pl-5 text-sm text-slate-800">
+                {coaching.actions.map((action) => (
+                  <li key={action}>{action}</li>
+                ))}
+              </ul>
+              <p className="mt-2 text-xs text-slate-500">
+                {coaching.cached ? "Kayıtlı özet" : "Yeni özet"} · {coaching.coachingSourceCallIds.length} çağrı
+              </p>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
 
       {pageError ? (
         <p className="mt-4 text-sm text-red-700" role="alert">
@@ -259,7 +317,17 @@ export default function PerformancePage() {
           </section>
 
           <section className="rounded-lg bg-white p-4 shadow-sm">
-            <h2 className="text-lg font-semibold">Temsilciler</h2>
+            <div className="flex items-center justify-between gap-4">
+              <h2 className="text-lg font-semibold">Temsilciler</h2>
+              <button
+                type="button"
+                onClick={() => downloadCsv("performans-temsilciler.csv", performanceToCsv(report.representatives))}
+                disabled={report.representatives.length === 0}
+                className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
+              >
+                CSV indir
+              </button>
+            </div>
             {report.representatives.length === 0 ? (
               <p className="mt-3 text-slate-600">{EMPTY}</p>
             ) : (

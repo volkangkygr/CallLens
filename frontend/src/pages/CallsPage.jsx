@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
+import { EMPTY_FILTERS, filterCalls, representativeOptions } from "../callFilter";
+import { callsToCsv, downloadCsv } from "../csvExport";
 
 const STATUS_BADGES = {
   Pending: { label: "Beklemede", className: "bg-slate-200 text-slate-800" },
@@ -74,7 +76,58 @@ export function MismatchBadge({ call }) {
   );
 }
 
+const SENTIMENT_BADGES = {
+  positive: { label: "Olumlu", className: "bg-emerald-100 text-emerald-900" },
+  neutral: { label: "Nötr", className: "bg-slate-200 text-slate-800" },
+  negative: { label: "Gergin", className: "bg-amber-100 text-amber-950" },
+  angry: { label: "Öfkeli", className: "bg-red-100 text-red-800" },
+};
+
+export function SignalBadges({ call }) {
+  const sentiment = SENTIMENT_BADGES[call?.sentiment];
+  if (!call?.knockoutFailed && !sentiment && !call?.escalationRisk) {
+    return null;
+  }
+  return (
+    <span className="mt-1 flex flex-col items-start gap-1">
+      {call?.knockoutFailed ? (
+        <span className="flex w-fit rounded-full bg-red-200 px-2.5 py-1 text-xs font-semibold text-red-950">
+          Kritik İhlal
+        </span>
+      ) : null}
+      {sentiment ? (
+        <span className={`flex w-fit rounded-full px-2.5 py-1 text-xs font-medium ${sentiment.className}`}>
+          {sentiment.label}
+        </span>
+      ) : null}
+      {call?.escalationRisk ? (
+        <span className="flex w-fit rounded-full bg-orange-200 px-2.5 py-1 text-xs font-semibold text-orange-950">
+          Eskalasyon Riski
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 const POLL_MS = 15000;
+
+function mergeSummaryCalls(previous, incoming, summary) {
+  if (!summary) {
+    return incoming;
+  }
+  const prior = new Map(previous.map((call) => [call.callId, call]));
+  return incoming.map((call) => {
+    const count = call.manualOverrideCount;
+    if (typeof count === "number") {
+      return { ...call, isManuallyOverridden: count > 0 };
+    }
+    const old = prior.get(call.callId);
+    if (!old?.isManuallyOverridden) {
+      return call;
+    }
+    return { ...call, isManuallyOverridden: true };
+  });
+}
 
 export default function CallsPage() {
   const { user } = useOutletContext();
@@ -85,6 +138,9 @@ export default function CallsPage() {
   const [retryingId, setRetryingId] = useState("");
   const [deletingId, setDeletingId] = useState("");
   const [refreshing, setRefreshing] = useState(false);
+  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const filteredCalls = useMemo(() => filterCalls(calls, filters), [calls, filters]);
+  const representatives = useMemo(() => representativeOptions(calls), [calls]);
 
   const loadCalls = useCallback(async ({ summary = false, keepError = false } = {}) => {
     const token = await user.getIdToken();
@@ -93,7 +149,7 @@ export default function CallsPage() {
     if (!keepError) {
       setPageError("");
     }
-    setCalls(items);
+    setCalls((current) => mergeSummaryCalls(current, items, summary));
   }, [user]);
 
   useEffect(() => {
@@ -144,6 +200,18 @@ export default function CallsPage() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [loadCalls]);
+
+  function updateFilter(key, value) {
+    setFilters((current) => ({ ...current, [key]: value }));
+  }
+
+  function clearFilters() {
+    setFilters(EMPTY_FILTERS);
+  }
+
+  function exportCalls() {
+    downloadCsv("cagrilar.csv", callsToCsv(filteredCalls));
+  }
 
   async function refreshCalls() {
     setRefreshing(true);
@@ -219,6 +287,104 @@ export default function CallsPage() {
       ) : null}
 
       {!loading && calls.length > 0 ? (
+        <div className="mt-6 flex flex-wrap items-end gap-3">
+          <label className="flex min-w-56 flex-1 flex-col text-sm font-medium text-slate-800">
+            Ara
+            <input
+              id="call-query"
+              type="search"
+              value={filters.query}
+              onChange={(event) => updateFilter("query", event.target.value)}
+              placeholder="Çağrı veya temsilci"
+              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-status">
+            Durum
+            <select
+              id="call-status"
+              value={filters.status}
+              onChange={(event) => updateFilter("status", event.target.value)}
+              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+            >
+              <option value="all">Tümü</option>
+              <option value="completed">Tamamlandı</option>
+              <option value="queue">Beklemede / İşleniyor</option>
+              <option value="roleReview">Rol İncelemesi</option>
+              <option value="failed">Başarısız</option>
+              <option value="mismatch">Rubrik–CSAT Uyumsuzluğu</option>
+              <option value="knockout">Kritik İhlal</option>
+              <option value="escalation">Eskalasyon Riski</option>
+            </select>
+          </label>
+          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-representative">
+            Temsilci
+            <select
+              id="call-representative"
+              value={filters.representativeId}
+              onChange={(event) => updateFilter("representativeId", event.target.value)}
+              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+            >
+              <option value="">Tüm temsilciler</option>
+              {representatives.map((item) => (
+                <option key={item.representativeId} value={item.representativeId}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-date-from">
+            Başlangıç
+            <input
+              id="call-date-from"
+              type="date"
+              value={filters.dateFrom}
+              onChange={(event) => updateFilter("dateFrom", event.target.value)}
+              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-date-to">
+            Bitiş
+            <input
+              id="call-date-to"
+              type="date"
+              value={filters.dateTo}
+              onChange={(event) => updateFilter("dateTo", event.target.value)}
+              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+            />
+          </label>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800"
+          >
+            Filtreleri Temizle
+          </button>
+          <button
+            type="button"
+            onClick={exportCalls}
+            disabled={filteredCalls.length === 0}
+            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
+          >
+            CSV indir
+          </button>
+        </div>
+      ) : null}
+
+      {!loading && calls.length > 0 && filteredCalls.length === 0 ? (
+        <div className="mt-6">
+          <p className="text-slate-600">Bu süzgece uyan çağrı yok.</p>
+          <button
+            type="button"
+            onClick={clearFilters}
+            className="mt-3 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800"
+          >
+            Filtreleri Temizle
+          </button>
+        </div>
+      ) : null}
+
+      {!loading && filteredCalls.length > 0 ? (
         <div className="mt-6 overflow-x-auto rounded-lg bg-white shadow-sm">
           <table className="min-w-full text-left text-sm">
             <thead className="border-b border-slate-200 text-slate-500">
@@ -232,7 +398,7 @@ export default function CallsPage() {
               </tr>
             </thead>
             <tbody>
-              {calls.map((call) => {
+              {filteredCalls.map((call) => {
                 const badge = callBadge(call);
                 return (
                   <tr key={call.callId} className="border-b border-slate-100 last:border-0">
@@ -268,6 +434,7 @@ export default function CallsPage() {
                         </span>
                       ) : null}
                       <MismatchBadge call={call} />
+                      <SignalBadges call={call} />
                       {call.processingStatus === "Pending" &&
                       call.processingStage === "evaluation" ? (
                         <span className="mt-1 block text-xs text-slate-500">Transkript hazır</span>

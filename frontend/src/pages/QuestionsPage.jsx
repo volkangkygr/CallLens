@@ -9,6 +9,7 @@ export default function QuestionsPage() {
   const [pageError, setPageError] = useState("");
   const [draft, setDraft] = useState(null);
   const [draftText, setDraftText] = useState("");
+  const [draftKnockout, setDraftKnockout] = useState(false);
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
 
@@ -41,18 +42,21 @@ export default function QuestionsPage() {
     setFormError("");
     setDraft({ mode: "create" });
     setDraftText("");
+    setDraftKnockout(false);
   }
 
   function openEdit(question) {
     setFormError("");
     setDraft({ mode: "edit", questionId: question.questionId });
     setDraftText(question.text);
+    setDraftKnockout(question.knockout === true);
   }
 
   function cancelDraft() {
     setFormError("");
     setDraft(null);
     setDraftText("");
+    setDraftKnockout(false);
   }
 
   async function saveDraft(event) {
@@ -64,7 +68,7 @@ export default function QuestionsPage() {
     setSaving(true);
     try {
       const token = await user.getIdToken();
-      const body = { text: draftText };
+      const body = { text: draftText, knockout: draftKnockout };
       if (draft.mode === "create") {
         await apiRequest("/api/questions", { token, method: "POST", body });
       } else {
@@ -87,13 +91,16 @@ export default function QuestionsPage() {
     <section>
       <h1 className="text-2xl font-semibold">Sorular</h1>
       <p className="mt-3 max-w-2xl rounded-md border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        Evet yanıtı başarılı davranışı temsil eder. Tüm sorular eşit ağırlıktadır.
+        Evet yanıtı başarılı davranışı temsil eder. Tüm sorular eşit ağırlıktadır. Zorunlu
+        kriterde Hayır, çağrıyı kritik ihlal olarak işaretler; puan formülü değişmez.
       </p>
 
       <div className="mt-4">
         {draft?.mode === "create" ? (
           <QuestionForm
             text={draftText}
+            knockout={draftKnockout}
+            onKnockoutChange={setDraftKnockout}
             onTextChange={setDraftText}
             onSubmit={saveDraft}
             onCancel={cancelDraft}
@@ -135,6 +142,8 @@ export default function QuestionsPage() {
               {editing ? (
                 <QuestionForm
                   text={draftText}
+                  knockout={draftKnockout}
+                  onKnockoutChange={setDraftKnockout}
                   onTextChange={setDraftText}
                   onSubmit={saveDraft}
                   onCancel={cancelDraft}
@@ -143,7 +152,14 @@ export default function QuestionsPage() {
                 />
               ) : (
                 <div className="mt-2 flex items-start justify-between gap-4">
-                  <p className="text-slate-900">{question.text}</p>
+                  <div>
+                    <p className="text-slate-900">{question.text}</p>
+                    {question.knockout ? (
+                      <span className="mt-2 inline-flex rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-900">
+                        Zorunlu kriter
+                      </span>
+                    ) : null}
+                  </div>
                   <button
                     type="button"
                     onClick={() => openEdit(question)}
@@ -161,7 +177,16 @@ export default function QuestionsPage() {
   );
 }
 
-function QuestionForm({ text, onTextChange, onSubmit, onCancel, saving, error }) {
+function QuestionForm({
+  text,
+  knockout,
+  onKnockoutChange,
+  onTextChange,
+  onSubmit,
+  onCancel,
+  saving,
+  error,
+}) {
   return (
     <form onSubmit={onSubmit} className="mt-3">
       <label className="block text-sm font-medium text-slate-800" htmlFor="question-text">
@@ -174,6 +199,16 @@ function QuestionForm({ text, onTextChange, onSubmit, onCancel, saving, error })
         rows={3}
         className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
       />
+      <label className="mt-3 flex items-start gap-2 text-sm text-slate-800" htmlFor="question-knockout">
+        <input
+          id="question-knockout"
+          type="checkbox"
+          checked={knockout}
+          onChange={(event) => onKnockoutChange(event.target.checked)}
+          className="mt-1"
+        />
+        <span>Zorunlu kriter / ihlalde kritik çağrı</span>
+      </label>
       {error ? (
         <p className="mt-2 text-sm text-red-700" role="alert">
           {error}

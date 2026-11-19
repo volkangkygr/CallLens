@@ -3,7 +3,7 @@ import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom
 import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
 import { activeSegment } from "../audioSync";
-import { MismatchBadge, callBadge, csatSummary, sameIdentity, scoreLabel } from "./CallsPage";
+import { MismatchBadge, SignalBadges, callBadge, csatSummary, sameIdentity, scoreLabel } from "./CallsPage";
 
 const ACTIVE_TICK_MS = 250;
 
@@ -47,22 +47,43 @@ function speakerLabels(segments) {
 }
 
 function rolesAreValid(labels, choices) {
-  if (labels.length !== 2) {
+  if (labels.length < 2 || labels.length > 4) {
     return false;
   }
   const values = labels.map((label) => choices[label]);
-  return values.filter((role) => role === "Customer").length === 1
-    && values.filter((role) => role === "Representative").length === 1;
+  const customers = values.filter((role) => role === "Customer").length;
+  const representatives = values.filter((role) => role === "Representative").length;
+  return representatives === 1 && customers === labels.length - 1;
 }
 
 function canCorrectRoles(call) {
-  if (!call || speakerLabels(call.segments).length !== 2) {
+  if (!call) {
+    return false;
+  }
+  const count = speakerLabels(call.segments).length;
+  if (count < 2 || count > 4) {
     return false;
   }
   if (call.processingStatus === "Role Review" || call.processingStatus === "Completed") {
     return true;
   }
   return call.processingStatus === "Failed" && call.processingStage === "evaluation";
+}
+
+function applySummaryBadges(current, summary) {
+  if (!current) {
+    return current;
+  }
+  const count = summary.manualOverrideCount;
+  const known = typeof count === "number";
+  return {
+    ...current,
+    manualOverrideCount: known ? count : current.manualOverrideCount ?? null,
+    isManuallyOverridden: known ? count > 0 : current.isManuallyOverridden,
+    knockoutFailed: summary.knockoutFailed === true,
+    sentiment: summary.sentiment ?? null,
+    escalationRisk: summary.escalationRisk === true,
+  };
 }
 
 export default function CallDetailPage() {
@@ -147,7 +168,9 @@ export default function CallDetailPage() {
       const stageChanged = current?.processingStage !== summary.processingStage;
       if (!current || scoreChanged || statusChanged || votesChanged || stageChanged) {
         await loadCall();
+        return;
       }
+      setCall((existing) => applySummaryBadges(existing, summary));
     }
 
     const timer = setInterval(() => {
@@ -351,7 +374,7 @@ export default function CallDetailPage() {
   function requestRoleSave() {
     const labels = call ? speakerLabels(call.segments) : [];
     if (!rolesAreValid(labels, roleChoices)) {
-      setRoleError("Tam olarak bir müşteri ve bir temsilci rolü seçin.");
+      setRoleError("Tam olarak bir temsilci ve en az bir müşteri seçin.");
       setRoleDialog(false);
       return;
     }
@@ -522,6 +545,7 @@ export default function CallDetailPage() {
               </span>
             ) : null}
             <MismatchBadge call={call} />
+            <SignalBadges call={call} />
           </div>
           <div className="mt-3 flex flex-wrap gap-4 rounded-md border border-slate-200 bg-white px-3 py-2">
             <p className="text-sm text-slate-800">
@@ -718,6 +742,7 @@ export default function CallDetailPage() {
                 reasons[item.questionId] !== undefined
                   ? reasons[item.questionId]
                   : item.overrideReason || "";
+              const rubric = call.questions.find((question) => question.questionId === item.questionId);
               return (
                 <li
                   key={item.questionId}
@@ -727,6 +752,7 @@ export default function CallDetailPage() {
                 >
                   <p className="text-sm font-medium text-slate-900">
                     {item.questionId} / v{item.questionVersion}
+                    {rubric?.knockout ? " · Zorunlu kriter" : ""}
                   </p>
                   <p className="mt-1 text-sm text-slate-800">{item.questionText}</p>
                   <p className="mt-3 text-sm text-slate-700">
@@ -858,10 +884,18 @@ export default function CallDetailPage() {
       </div>
 
       {showRoles ? (
-        <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
-          <h2 className="font-medium">Konuşmacı rolleri</h2>
+        <details
+          key={call.callId}
+          className="mt-6 rounded-lg bg-white p-4 shadow-sm"
+          {...(call.processingStatus === "Role Review" ? { open: true } : {})}
+        >
+          <summary className="cursor-pointer font-medium">
+            {call.processingStatus === "Role Review"
+              ? "Konuşmacı rolleri"
+              : "Konuşmacı rollerini düzenle"}
+          </summary>
           <p className="mt-2 text-sm text-slate-600">
-            Her konuşmacı için bir rol seçin. Bir müşteri ve bir temsilci gerekir.
+            Her konuşmacı için bir rol seçin. Bir temsilci ve diğer konuşmacılar için müşteri gerekir.
           </p>
           <div className="mt-3 flex flex-col gap-3">
             {labels.map((label) => (
@@ -893,7 +927,7 @@ export default function CallDetailPage() {
           >
             Rolleri kaydet
           </button>
-        </div>
+        </details>
       ) : null}
 
       <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">

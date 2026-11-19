@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 19 Kasım 2026
-**Aktif faz:** Faz 10 tamamlandı — Ses ve transkript senkronu (v1.1). Çekirdek aynı kod tabanında kalır; `python -m unittest discover` 127 test.
+**Aktif faz:** Faz 15 tamamlandı — saha iyileştirmeleri (v1.6.0). `./venv/bin/pytest` 150 test. Frontend `node --test` 20 senaryo. `currentScore` formülü ve 15s/3s yoklama aralığı değişmedi.
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -48,6 +48,13 @@
 - [x] Performans ekranı Ortalama CSAT ve Rubrik–CSAT uyumsuzluğu kartlarını, temsilci tablosunda `Ort. CSAT` ile uyumsuzluk sütununu ve rubrik–CSAT gruplu çubuk grafiğini gösterir. CSAT yoksa `Henüz yok`. Görünür sekme 15 saniyede bir sessiz yenilenir; ölçüt çubukları bu turda okunmaz. `tests.test_performance` CSAT senaryolarını korur.
 - [x] Firestore 429 kota koruması: `GET /api/calls/{callId}/summary` tek çağrı belgesidir ve detay sayfası bunu 3 saniyede bir okur. Segment, kalem, not ve oy listesi ancak sayfa açılışında, manuel işlemde veya `processingStatus` / `csatCount` / `currentScore` / `processingStage` değişince yüklenir. Ses dosyası çağrı kimliği değişmeden yeniden indirilmez. Liste `summary=true` ile 15 saniyede bir yalnız çağrı belgelerini okur. Performans `includeCriteria=false` ile aynı aralıkta değerlendirme kalemlerini atlar. Sekme görünür olunca ve Yenile tam veriyi çeker. İşçi boşta 10 saniye bekler; yeni çağrı, yeniden deneme ve rol düzeltmesi beklemeyi keser.
 - [x] Çağrı detayında transkript balonu segment kimliğini gösterir. Oynatma konumu `startTime <= t < endTime` ile aktif balonu vurgular; çakışmada küçük `order` seçilir. Aralıkta vurgu kalkar. Balon ve kanıt tıklaması mevcut atlamayı kullanır. Aktif satır görünür alanda kalır. Şema, puan ve yoklama aralığı değişmedi. `frontend` içinde `node --test src/audioSync.test.js` 5 senaryoyu geçti.
+- [x] Çağrı listesi süzgeci yüklü dizi üzerinde anında çalışır. Metin araması çağrı kimliği, temsilci adı ve temsilci kimliğindedir. Durum `Tümü`, `Tamamlandı`, `Beklemede / İşleniyor`, `Rol İncelemesi`, `Başarısız` ve `Rubrik–CSAT Uyumsuzluğu` seçenekleridir. Temsilci ve `YYYY-MM-DD` tarih aralığı birlikte uygulanır. Şirkette çağrı yoksa «Henüz çağrı yok.» kalır; süzgeç sonuç vermezse «Bu süzgece uyan çağrı yok.» ve temizle düğmesi çıkar. 15 saniyelik `summary=true` yenilemesi süzgeç seçimini silmez.
+- [x] Çağrı listesinin süzülmüş satırları ve performans temsilci tablosu tarayıcıda CSV olur. Dosya UTF-8 BOM ve `;` kullanır. `=`, `+`, `-`, `@` ile başlayan hücrelerin başına `'` konur. Çağrı dosyasında transkript, not ve kanıt yoktur. `node --test` 17 senaryoyu geçti: 5 ses senkronu, 8 süzgeç, 4 CSV. Yeni API ve Firestore okuması yok.
+- [x] Soru belgesine `knockout` eklendi. Eski kayıtta alan yoksa `false` okunur. Metin değişmeden bayrak güncellenirse sürüm artmaz. Kabul anındaki anlık kopya bayrağı taşır. Geçerli yanıtı `No` olan zorunlu soru çağrıda `knockoutFailed` açar. Değerlendirici `Yes` kararı bayrağı kapatır. `currentScore` BR-03 ile 50 kalır; zorunlu `No` paydayı değiştirmez. Liste ve detay **Kritik İhlal** gösterir. Durum süzgecinde aynı seçenek vardır.
+- [x] Tek `generate_content` şemasına opsiyonel `sentiment` ve `escalationRisk` eklendi. Alan yoksa veya duygu tanınmıyorsa değerlendirme `Failed` olmaz. Eski çağrıya yeni Gemini isteği atılmaz. Rozetler `Olumlu`, `Nötr`, `Gergin`, `Öfkeli` ve **Eskalasyon Riski**dir. Eskalasyon liste süzgecine bağlıdır.
+- [x] `POST /api/representatives/{rep_id}/coaching-summary` yalnız **AI Koçluk Özeti Oluştur** ile çalışır. Son 10 kesin çağrının sık `No` başlıkları ve CSAT yorumları 4 kademeli zincire gider; transkript gitmez. Sonuç `coachingSummary` ve `coachingSourceCallIds` olarak saklanır. Kaynak kümesi aynıysa önbellek döner. Yükleme çoklu dosyayı sırayla doğrular. MP3/WAV ve 50 MB dışındakiler reddedilir, geçerli olanlar tek aktif kuyruğa yazılır. Özet ekranda kalır.
+- [x] `./venv/bin/pytest` 142 testle geçti. `node --test` 20 senaryoyu geçti: 5 ses senkronu, 9 süzgeç, 4 CSV, 2 toplu yükleme. `npm run build` üretim demetini yazdı.
+- [x] Faz 15: diyarizasyon 2–4 konuşmacı kabul eder. Geçerli rol tam bir temsilci ve en az bir müşteridir; aksi `Role Review` olur. Çağrı detayı 2, 3 veya 4 konuşmacıda bu seçimi kaydeder. Gemini `500` / `503` / `504` yedek modele düşer. Çağrı özeti `manualOverrideCount`, `knockoutFailed`, `sentiment` ve `escalationRisk` taşır; 3 saniyelik yoklama bu rozetleri açık çağrıya yazar. 0,35 saniyenin altındaki izole tur elenir; 0,65 saniyelik açılış ayrı kalır. `./venv/bin/pytest` 150 test. Frontend `node --test` 20 senaryo.
 
 ## Senaryo doğrulaması
 - SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.
@@ -76,6 +83,6 @@ Eldeki kayıt Şirket A `C-001`: 175,0 saniye, 4,2 MB MP3. On dakikalık kayıt 
 Chrome masaüstü, geliştirme sunucusu, şirkette 1 çağrı. Belge yüklemesi 39–117 ms. İlk veri yanıtları: çağrı listesi 416 ms, çağrı detayı 1251 ms, sorular 365 ms, performans 1542 ms. Ses isteği 3078 ms sürdü ve detay süresi hesabının dışındadır. React `StrictMode` aynı isteği ikinci kez attı; ikinci yanıtlar 791 ms, 3034 ms, 1517 ms ve 2402 ms oldu. Safari bu oturumda ölçülmedi.
 
 ## Sıradaki adım
-1. Faz 10 bitti. Sıradaki ürün adımı Faz 11: çağrı listesi süzgeci ve bellekteki listeden CSV. Bu turda başlanmadı.
+1. Faz 15 bitti. Eski çağrılar yeniden diyarize edilmedi. Yeni yüklemeler 2–4 konuşmacı ve bir temsilci kuralını kullanır.
 2. On dakikalık kayıtla NFR-10 turunu ve Safari sayfa ölçümünü tamamlamak. Ölçüm Turn-First `mlx-whisper` turbo ile yapılacak.
 3. Jüri sunumunda uygulamayı Cloudflare tünel adresinden açıp çağrı detayındaki QR ile telefondan oy vermek. Localhost origin’i telefona açılmaz.

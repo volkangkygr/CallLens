@@ -40,12 +40,11 @@ WHISPER_RETRY_LOGPROB = -0.85
 WHISPER_COMPRESSION_RATIO_THRESHOLD = 2.2
 WHISPER_NO_SPEECH_THRESHOLD = 0.6
 WHISPER_WORD_TIMESTAMPS = False
-WHISPER_INITIAL_PROMPT = (
-    "Türkçe müşteri hizmetleri telefon görüşmesi. "
-    "Temsilci, müşteri, servis, randevu, memnuniyet, adres, e-posta."
-)
+WHISPER_INITIAL_PROMPT = "Merhaba, iyi günler. Size nasıl yardımcı olabilirim?"
 WHISPER_RSS_CEILING_MB = 2500
 WHISPER_HALLUCINATION_NO_SPEECH = 0.55
+WHISPER_SILENCE_NO_SPEECH = 0.85
+WHISPER_SILENCE_LOGPROB = -1.5
 WHISPER_HALLUCINATION_PHRASES = (
     "altyazı mk",
     "izlediğiniz için teşekkür",
@@ -79,6 +78,7 @@ WHISPER_FOREIGN_STOPWORDS = frozenset(
 )
 TURN_MERGE_GAP_S = 0.85
 TURN_MICRO_S = 0.45
+TURN_NOISE_S = 0.35
 TURN_OPENING_S = 0.65
 TURN_PAD_S = 0.08
 GEMINI_MODEL_FALLBACKS = (
