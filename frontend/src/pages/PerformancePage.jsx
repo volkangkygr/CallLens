@@ -30,6 +30,38 @@ function formatCsat(average, voteCount) {
   return `${formatOneDecimal(average)} / 5 (${votes})`;
 }
 
+function formatSeconds(value) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return EMPTY;
+  }
+  const text = value.toLocaleString("tr-TR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  return `${text} sn`;
+}
+
+function formatPercent(value) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return EMPTY;
+  }
+  return `${formatOneDecimal(value)}%`;
+}
+
+function formatDeviation(value) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return EMPTY;
+  }
+  const text = formatOneDecimal(Math.abs(value));
+  if (value > 0) {
+    return `+${text}`;
+  }
+  if (value < 0) {
+    return `-${text}`;
+  }
+  return text;
+}
+
 function formatCallDate(value) {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) {
@@ -41,6 +73,8 @@ function formatCallDate(value) {
 export default function PerformancePage() {
   const { user } = useOutletContext();
   const [representativeId, setRepresentativeId] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
   const [report, setReport] = useState(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
@@ -60,6 +94,12 @@ export default function PerformancePage() {
       const params = new URLSearchParams();
       if (representativeId) {
         params.set("representativeId", representativeId);
+      }
+      if (dateFrom) {
+        params.set("from", dateFrom);
+      }
+      if (dateTo) {
+        params.set("to", dateTo);
       }
       if (!includeCriteria) {
         params.set("includeCriteria", "false");
@@ -156,7 +196,7 @@ export default function PerformancePage() {
       stopPolling();
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [user, representativeId]);
+  }, [user, representativeId, dateFrom, dateTo]);
 
   const selected = report?.representatives.find(
     (item) => item.representativeId === representativeId,
@@ -195,6 +235,43 @@ export default function PerformancePage() {
       <p className="mt-2 max-w-3xl text-sm text-slate-600">
         Ortalama ve ölçütler yalnızca kesin değerlendirmelerden hesaplanır. Aynı tarihteki çağrılar ayrı
         gösterilir. Bir sorunun farklı sürümleri birleştirilmez.
+      </p>
+
+      <div className="mt-6 flex flex-wrap items-end gap-3">
+        <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="performance-from">
+          Başlangıç
+          <input
+            id="performance-from"
+            type="date"
+            value={dateFrom}
+            onChange={(event) => setDateFrom(event.target.value)}
+            className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+          />
+        </label>
+        <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="performance-to">
+          Bitiş
+          <input
+            id="performance-to"
+            type="date"
+            value={dateTo}
+            onChange={(event) => setDateTo(event.target.value)}
+            className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+          />
+        </label>
+        <button
+          type="button"
+          onClick={() => {
+            setDateFrom("");
+            setDateTo("");
+          }}
+          className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800"
+        >
+          Temizle
+        </button>
+      </div>
+      <p className="mt-2 max-w-3xl text-sm text-slate-600">
+        Tarih aralığı, kesin ortalamayı, ölçütleri, CSAT, kalibrasyon ve işlem süresi kartlarını aynı
+        pencerede daraltır. Aralıkta uygun çağrı yoksa ortalama gösterilmez.
       </p>
 
       <label className="mt-6 block text-sm font-medium text-slate-800" htmlFor="representative">
@@ -301,6 +378,65 @@ export default function PerformancePage() {
                 </div>
               ) : null}
             </dl>
+          </section>
+
+          <section className="rounded-lg bg-white p-4 shadow-sm">
+            <h2 className="text-lg font-semibold">İşlem Süresi & NFR-10 Gözlemevi</h2>
+            <p className="mt-1 max-w-3xl text-sm text-slate-600">
+              Şirketteki ölçülen çağrılar. Eşik 900 sn (15 dk). Bu kart puanı değiştirmez.
+            </p>
+            {report.measuredCallCount > 0 ? (
+              <dl className="mt-3 grid gap-3 sm:grid-cols-3">
+                <div>
+                  <dt className="text-sm text-slate-500">Ölçülen çağrı</dt>
+                  <dd className="mt-1 text-xl font-semibold">{report.measuredCallCount}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-slate-500">Medyan aktif işlem süresi</dt>
+                  <dd className="mt-1 text-xl font-semibold">
+                    {formatSeconds(report.medianActiveSeconds)}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-slate-500">Eşiğin üstündeki çağrı</dt>
+                  <dd className="mt-1 text-xl font-semibold">
+                    {report.nfr10ExceededCount} / {report.measuredCallCount}
+                  </dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="mt-3 text-slate-600">Ölçüm yok</p>
+            )}
+          </section>
+
+          <section className="rounded-lg bg-white p-4 shadow-sm">
+            <h2 className="text-lg font-semibold">AI ↔ İnsan Kalibrasyonu</h2>
+            <p className="mt-1 max-w-3xl text-sm text-slate-600">
+              Kesin değerlendirmelerdeki karar farkı. Uyum oranı ve puan sapması rubrik ortalamasına girmez.
+            </p>
+            {report.calibrationCallCount > 0 ? (
+              <dl className="mt-3 grid gap-3 sm:grid-cols-3">
+                <div>
+                  <dt className="text-sm text-slate-500">Karar uyum oranı</dt>
+                  <dd className="mt-1 text-xl font-semibold">
+                    {formatPercent(report.decisionAgreementRate)}
+                  </dd>
+                  <dd className="text-xs text-slate-500">{report.calibrationCallCount} ölçülen çağrı</dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-slate-500">Değiştirilen madde sayısı</dt>
+                  <dd className="mt-1 text-xl font-semibold">{report.changedItemCount}</dd>
+                </div>
+                <div>
+                  <dt className="text-sm text-slate-500">Ortalama puan sapması</dt>
+                  <dd className="mt-1 text-xl font-semibold">
+                    {formatDeviation(report.averageScoreDeviation)}
+                  </dd>
+                </div>
+              </dl>
+            ) : (
+              <p className="mt-3 text-slate-600">Ölçüm yok</p>
+            )}
           </section>
 
           <section className="rounded-lg bg-white p-4 shadow-sm">

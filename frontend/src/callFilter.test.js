@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterCalls, representativeOptions } from "./callFilter.js";
+import { filterCalls, prioritizeCalls, representativeOptions } from "./callFilter.js";
 
 const calls = [
   {
@@ -121,6 +121,79 @@ test("birleşik süzgeç AND uygular ve girdi dizisini değiştirmez", () => {
   assert.deepEqual(ids(filtered), ["C-007"]);
   assert.deepEqual(calls.map((call) => call.callId), snapshot);
   assert.equal(filtered[0], calls[0]);
+});
+
+const priorityCalls = [
+  { callId: "C-F", processingStatus: "Failed", callDate: "2026-01-01" },
+  { callId: "C-R", processingStatus: "Role Review", callDate: "2026-01-02" },
+  {
+    callId: "C-P",
+    processingStatus: "Completed",
+    evaluationStatus: "Provisional",
+    callDate: "2026-01-03",
+  },
+  { callId: "C-M", processingStatus: "Completed", evaluationStatus: "Final", csatMismatchFlag: true, callDate: "2026-01-04" },
+  { callId: "C-E", processingStatus: "Completed", evaluationStatus: "Final", escalationRisk: true, callDate: "2026-01-05" },
+  { callId: "C-K", processingStatus: "Completed", evaluationStatus: "Final", knockoutFailed: true, callDate: "2026-01-06" },
+  { callId: "C-OK", processingStatus: "Completed", evaluationStatus: "Final", callDate: "2026-01-07" },
+  { callId: "C-DEL", processingStatus: "Deleting", knockoutFailed: true, callDate: "2026-01-01" },
+];
+
+test("öncelik sırası kritik ihlalden başarısız işleme doğrudur", () => {
+  const ranked = prioritizeCalls(priorityCalls, 6);
+  assert.deepEqual(
+    ranked.map((item) => [item.call.callId, item.rank, item.reason]),
+    [
+      ["C-K", 1, "Kritik İhlal"],
+      ["C-E", 2, "Eskalasyon Riski"],
+      ["C-M", 3, "CSAT–Rubrik Çelişkisi"],
+      ["C-P", 4, "Geçici / Unresolved"],
+      ["C-R", 5, "Role Review"],
+      ["C-F", 6, "Failed"],
+    ],
+  );
+  assert.equal(prioritizeCalls(priorityCalls).some((item) => item.call.callId === "C-OK"), false);
+  assert.equal(prioritizeCalls(priorityCalls).some((item) => item.call.callId === "C-DEL"), false);
+});
+
+test("birden fazla bayrakta en yüksek öncelik kazanır ve eşitlikte tarih ile kimlik sırası sabittir", () => {
+  const mixed = [
+    {
+      callId: "C-B",
+      processingStatus: "Failed",
+      knockoutFailed: true,
+      escalationRisk: true,
+      csatMismatchFlag: true,
+      evaluationStatus: "Provisional",
+      callDate: "2026-03-02",
+    },
+    {
+      callId: "C-A",
+      processingStatus: "Role Review",
+      knockoutFailed: true,
+      callDate: "2026-03-02",
+    },
+    {
+      callId: "C-C",
+      processingStatus: "Failed",
+      knockoutFailed: true,
+      callDate: "2026-03-01",
+    },
+    { callId: "C-D", processingStatus: "Failed", callDate: "tarih-yok" },
+    { callId: "C-E2", processingStatus: "Failed", callDate: "2026-04-01" },
+  ];
+  const snapshot = mixed.map((call) => call.callId);
+  const ranked = prioritizeCalls(mixed, 10);
+  assert.deepEqual(
+    ranked.map((item) => item.call.callId),
+    ["C-C", "C-A", "C-B", "C-E2", "C-D"],
+  );
+  assert.equal(ranked[0].reason, "Kritik İhlal");
+  assert.equal(ranked[3].reason, "Failed");
+  assert.deepEqual(mixed.map((call) => call.callId), snapshot);
+  assert.equal(ranked[0].call, mixed[2]);
+  assert.deepEqual(prioritizeCalls(mixed).map((item) => item.call.callId), ["C-C", "C-A", "C-B", "C-E2", "C-D"]);
+  assert.deepEqual(prioritizeCalls(null), []);
 });
 
 test("temsilci seçenekleri kimliğe göre tekleşir ve ada göre sıralanır", () => {

@@ -7,7 +7,9 @@ from repositories.tasks import TaskWork, write_gate
 from schemas.evaluation import PreparedEvaluation
 from services.call_signals import cleared_signal_update, evaluation_signal_update
 from services.csat_rules import mismatch_update
-from services.processing_time import processing_durations
+from services.processing_time import call_duration_update, cleared_duration_update, processing_durations
+from services.scoring import ScoredItem, calibration_counts, cleared_calibration
+from services.talk_metrics import cleared_talk_metrics, talk_metrics
 
 
 def evaluation_id_for(role_revision: int) -> str:
@@ -74,7 +76,11 @@ def _confirmed_role_map(call: dict | None, role_revision: int) -> dict[str, str]
     return confirmed
 
 
-def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> bool:
+def save_completed_evaluation(
+    work: TaskWork,
+    prepared: PreparedEvaluation,
+    segments: list[dict] | None = None,
+) -> bool:
     database = get_firestore()
     task_ref, call_ref = _refs(database, work)
     transaction = database.transaction()
@@ -87,6 +93,16 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
             return "invalidate"
         if gate != "ok":
             return "discard"
+        finished = datetime.now(timezone.utc)
+        speech_started = task.get("speechStartedAt")
+        if not isinstance(speech_started, datetime):
+            speech_started = task.get("startedAt")
+        accepted = call.get("createdAt") if isinstance(call, dict) else None
+        durations = processing_durations(
+            accepted if isinstance(accepted, datetime) else None,
+            speech_started if isinstance(speech_started, datetime) else None,
+            finished,
+        )
         evaluation_id = evaluation_id_for(work.role_revision)
         evaluation_ref = call_ref.collection("evaluations").document(evaluation_id)
         transaction.set(
@@ -139,17 +155,15 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
                 **mismatch_update(call, prepared.current_score),
                 "lastOverriddenBy": None,
                 "lastOverriddenAt": None,
+                **talk_metrics(segments, prepared.speaker_roles),
+                **calibration_counts(
+                    [
+                        ScoredItem(item.ai_answer, None, item.uncertainty_flag)
+                        for item in prepared.items
+                    ]
+                ),
+                **call_duration_update(durations),
             },
-        )
-        finished = datetime.now(timezone.utc)
-        speech_started = task.get("speechStartedAt")
-        if not isinstance(speech_started, datetime):
-            speech_started = task.get("startedAt")
-        accepted = call.get("createdAt") if isinstance(call, dict) else None
-        durations = processing_durations(
-            accepted if isinstance(accepted, datetime) else None,
-            speech_started if isinstance(speech_started, datetime) else None,
-            finished,
         )
         transaction.update(
             task_ref,
@@ -199,6 +213,9 @@ def fail_evaluation(
                 "currentScore": None,
                 **cleared_signal_update(),
                 **mismatch_update(call, None),
+                **cleared_talk_metrics(),
+                **cleared_calibration(),
+                **cleared_duration_update(),
             },
         )
         transaction.update(
@@ -216,7 +233,11 @@ def fail_evaluation(
     return _fail(transaction)
 
 
-def complete_role_review(work: TaskWork, message: str) -> str:
+def complete_role_review(
+    work: TaskWork,
+    message: str,
+    segments: list[dict] | None = None,
+) -> str:
     database = get_firestore()
     task_ref, call_ref = _refs(database, work)
     transaction = database.transaction()
@@ -242,6 +263,9 @@ def complete_role_review(work: TaskWork, message: str) -> str:
                 "currentScore": None,
                 **cleared_signal_update(),
                 **mismatch_update(call, None),
+                **talk_metrics(segments, None),
+                **cleared_calibration(),
+                **cleared_duration_update(),
             },
         )
         transaction.update(

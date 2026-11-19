@@ -1,4 +1,7 @@
 from services.call_signals import cleared_signal_update
+from services.processing_time import cleared_duration_update
+from services.scoring import cleared_calibration
+from services.talk_metrics import cleared_talk_metrics
 
 CUSTOMER = "Customer"
 REPRESENTATIVE = "Representative"
@@ -87,6 +90,9 @@ def role_call_update(revision: int, roles: dict[str, str]) -> dict:
         "isManuallyOverridden": False,
         "lastOverriddenBy": None,
         "lastOverriddenAt": None,
+        **cleared_talk_metrics(),
+        **cleared_calibration(),
+        **cleared_duration_update(),
     }
 
 
@@ -117,6 +123,9 @@ def deletion_call_update() -> dict:
         "isManuallyOverridden": False,
         "lastOverriddenBy": None,
         "lastOverriddenAt": None,
+        **cleared_talk_metrics(),
+        **cleared_calibration(),
+        **cleared_duration_update(),
     }
 
 

@@ -33,6 +33,14 @@ class PerformanceResponse(BaseModel):
     companyCsatVoteCount: int = 0
     companyCsatRatedCallCount: int = 0
     companyCsatMismatchCount: int = 0
+    calibrationCallCount: int = 0
+    decisionAgreementRate: float | None = None
+    changedItemCount: int = 0
+    averageScoreDeviation: float | None = None
+    measuredCallCount: int = 0
+    medianActiveSeconds: float | None = None
+    nfr10ThresholdSeconds: int = 900
+    nfr10ExceededCount: int = 0
     selectedRepresentativeId: str | None = None
     representatives: list[PerformanceRepresentative]
     calls: list[PerformanceCallPoint]

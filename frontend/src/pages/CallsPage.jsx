@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
-import { EMPTY_FILTERS, filterCalls, representativeOptions } from "../callFilter";
+import { EMPTY_FILTERS, filterCalls, prioritizeCalls, representativeOptions } from "../callFilter";
 import { callsToCsv, downloadCsv } from "../csvExport";
 
 const STATUS_BADGES = {
@@ -141,6 +141,7 @@ export default function CallsPage() {
   const [filters, setFilters] = useState(EMPTY_FILTERS);
   const filteredCalls = useMemo(() => filterCalls(calls, filters), [calls, filters]);
   const representatives = useMemo(() => representativeOptions(calls), [calls]);
+  const priorityCalls = useMemo(() => prioritizeCalls(calls), [calls]);
 
   const loadCalls = useCallback(async ({ summary = false, keepError = false } = {}) => {
     const token = await user.getIdToken();
@@ -278,6 +279,29 @@ export default function CallsPage() {
         <p className="mt-4 text-sm text-red-700" role="alert">
           {pageError}
         </p>
+      ) : null}
+
+      {!loading && priorityCalls.length > 0 ? (
+        <section className="mt-6" aria-label="Öncelikli İnceleme Sırası">
+          <h2 className="text-sm font-semibold text-slate-800">Öncelikli İnceleme Sırası</h2>
+          <ol className="mt-2 flex flex-wrap gap-2">
+            {priorityCalls.map((item) => (
+              <li key={item.call.callId}>
+                <Link
+                  to={`/calls/${item.call.callId}`}
+                  className="flex min-w-44 flex-col rounded-md border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm hover:border-slate-400"
+                >
+                  <span className="font-medium text-slate-900">{item.call.callId}</span>
+                  <span className="text-xs font-medium text-slate-700">{item.reason}</span>
+                  <span className="text-xs text-slate-500">
+                    {item.call.representativeName || item.call.representativeId || "Temsilci yok"}
+                    {item.call.callDate ? ` · ${formatCallDate(item.call.callDate)}` : ""}
+                  </span>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </section>
       ) : null}
 
       {loading ? <p className="mt-6 text-slate-600">Yükleniyor</p> : null}

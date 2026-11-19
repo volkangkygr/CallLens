@@ -1,7 +1,11 @@
 import unittest
 from datetime import datetime, timezone
 
-from services.performance import RepresentativeNotFound, build_performance
+from services.performance import (
+    InvalidPerformanceDate,
+    RepresentativeNotFound,
+    build_performance,
+)
 from services.processing_time import processing_durations
 
 
@@ -387,6 +391,144 @@ class CsatMetricTests(unittest.TestCase):
         self.assertEqual(report["companyCsatMismatchCount"], 0)
         self.assertIsNone(report["representatives"][0]["csatAverage"])
         self.assertEqual(report["representatives"][0]["csatVoteCount"], 0)
+
+
+class DateWindowTests(unittest.TestCase):
+    def _sample(self):
+        inside_start = call(
+            "C-001",
+            "T-01",
+            "2026-11-01",
+            60,
+            [item("S-001", 1, "Yes"), item("S-002", 1, "No")],
+            csat_score=2,
+            csat_count=1,
+            csat_mismatch=True,
+        )
+        inside_start.update(
+            {
+                "originalScore": 100,
+                "aiYesNoCount": 2,
+                "reviewerOverrideCount": 1,
+                "uncertaintyCount": 0,
+                "humanResolvedCount": 0,
+                "activeSeconds": 100,
+            }
+        )
+        inside_end = call(
+            "C-002",
+            "T-01",
+            "2026-11-15",
+            100,
+            [item("S-001", 1, "Yes")],
+            csat_score=5,
+            csat_count=1,
+        )
+        inside_end.update(
+            {
+                "originalScore": 100,
+                "aiYesNoCount": 1,
+                "reviewerOverrideCount": 0,
+                "uncertaintyCount": 0,
+                "humanResolvedCount": 0,
+                "activeSeconds": 300,
+            }
+        )
+        other_rep = call(
+            "C-003",
+            "T-02",
+            "2026-11-15",
+            80,
+            [item("S-001", 2, "Yes"), item("S-002", 2, "No")],
+        )
+        other_rep["activeSeconds"] = 1200
+        before = call("C-004", "T-01", "2026-10-31", 0, [item("S-001", 1, "No")])
+        before.update({"csatScore": 1, "csatCount": 4, "activeSeconds": 10})
+        after = call("C-005", "T-02", "2026-11-16", 40, [item("S-001", 1, "No")])
+        provisional = call(
+            "C-006",
+            "T-01",
+            "2026-11-15",
+            0,
+            [item("S-001", 1, "Unresolved")],
+            evaluation_status="Provisional",
+        )
+        undated = call("C-007", "T-01", "not-a-date", 100, [item("S-001", 1, "Yes")])
+        undated["activeSeconds"] = 40
+        return [inside_start, inside_end, other_rep, before, after, provisional, undated]
+
+    def test_bounds_are_inclusive_and_keep_the_existing_average(self):
+        calls = self._sample()
+        open_report = build_performance("sirket-a", calls, REPS, None)
+        self.assertEqual(open_report["companyAverage"], (60 + 100 + 80 + 0 + 40 + 100) / 6)
+        window = build_performance("sirket-a", calls, REPS, None, "2026-11-01", "2026-11-15")
+        self.assertEqual(window["companyAverage"], 80)
+        self.assertEqual(window["companyEligibleCallCount"], 3)
+        self.assertEqual([point["callId"] for point in window["calls"]], ["C-001", "C-002", "C-003"])
+        self.assertEqual(
+            [(row["questionId"], row["version"]) for row in window["criteria"]],
+            [("S-001", 1), ("S-001", 2), ("S-002", 1), ("S-002", 2)],
+        )
+        self.assertEqual(window["companyCsatAverage"], 3.5)
+        self.assertEqual(window["companyCsatVoteCount"], 2)
+        self.assertEqual(window["calibrationCallCount"], 2)
+        self.assertEqual(window["changedItemCount"], 1)
+        self.assertEqual(window["measuredCallCount"], 3)
+        self.assertEqual(window["medianActiveSeconds"], 300)
+        self.assertEqual(window["nfr10ExceededCount"], 1)
+        selected = build_performance("sirket-a", calls, REPS, "T-01", "2026-11-01", "2026-11-15")
+        self.assertEqual(selected["companyAverage"], 80)
+        self.assertEqual([point["callId"] for point in selected["calls"]], ["C-001", "C-002"])
+        self.assertEqual(
+            [row["questionId"] for row in selected["criteria"] if row["version"] == 1],
+            ["S-001", "S-002"],
+        )
+
+    def test_empty_window_returns_null_averages(self):
+        report = build_performance(
+            "sirket-a",
+            self._sample(),
+            REPS,
+            None,
+            "2026-12-01",
+            "2026-12-31",
+        )
+        self.assertIsNone(report["companyAverage"])
+        self.assertEqual(report["companyEligibleCallCount"], 0)
+        self.assertIsNone(report["companyCsatAverage"])
+        self.assertEqual(report["companyCsatVoteCount"], 0)
+        self.assertEqual(report["criteria"], [])
+        self.assertEqual(report["calls"], [])
+        self.assertEqual(report["calibrationCallCount"], 0)
+        self.assertIsNone(report["decisionAgreementRate"])
+        self.assertIsNone(report["averageScoreDeviation"])
+        self.assertEqual(report["measuredCallCount"], 0)
+        self.assertIsNone(report["medianActiveSeconds"])
+        self.assertIsNone(report["representatives"][0]["average"])
+        self.assertIsNone(report["representatives"][0]["csatAverage"])
+        inverted = build_performance(
+            "sirket-a",
+            self._sample(),
+            REPS,
+            None,
+            "2026-11-15",
+            "2026-11-01",
+        )
+        self.assertIsNone(inverted["companyAverage"])
+        self.assertIsNone(inverted["companyCsatAverage"])
+        self.assertIsNone(inverted["medianActiveSeconds"])
+
+    def test_a_real_zero_score_inside_the_window_stays_zero(self):
+        only = call("C-010", "T-01", "2026-11-02", 0, [item("S-001", 1, "No")])
+        report = build_performance("sirket-a", [only], REPS, None, "2026-11-02", "2026-11-02")
+        self.assertEqual(report["companyAverage"], 0)
+        self.assertEqual(report["criteria"][0]["success"], 0)
+
+    def test_invalid_date_is_rejected(self):
+        with self.assertRaises(InvalidPerformanceDate):
+            build_performance("sirket-a", [], REPS, None, "2026-02-31", None)
+        with self.assertRaises(InvalidPerformanceDate):
+            build_performance("sirket-a", [], REPS, None, None, "19.11.2026")
 
 
 class TimingTests(unittest.TestCase):

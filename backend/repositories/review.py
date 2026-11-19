@@ -22,7 +22,15 @@ from services.review_rules import (
     role_call_update,
     role_change_allowed,
 )
-from services.scoring import KnockoutItem, ScoredItem, current_score, evaluation_status, knockout_failed
+from services.scoring import (
+    KnockoutItem,
+    ScoredItem,
+    calibration_counts,
+    current_score,
+    evaluation_status,
+    knockout_failed,
+)
+from services.talk_metrics import stored_talk_metrics
 
 
 class ReviewStoreError(Exception):
@@ -88,6 +96,7 @@ def load_call_detail(company_id: str, call_id: str) -> dict | None:
         "hasEvaluation": evaluation["exists"],
         "csatComments": list_csat_comments(call_ref),
         **call_signal_view(call),
+        **stored_talk_metrics(call),
     }
 
 
@@ -168,6 +177,7 @@ def save_item_decision(
                 "knockoutFailed": knockout_failed(knockout_items),
                 **override_flag_update(True, uid, decided_at),
                 **mismatch_update(call, score),
+                **calibration_counts(scored),
             },
         )
 
@@ -272,6 +282,7 @@ def revert_evaluation_decisions(
                 "knockoutFailed": knockout_failed(knockout_items),
                 **flags,
                 **mismatch_update(call, score),
+                **calibration_counts(scored),
             },
         )
 

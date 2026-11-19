@@ -21,6 +21,31 @@ function formatCallDate(value) {
   return `${match[3]}.${match[2]}.${match[1]}`;
 }
 
+function formatSeconds(value) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return "—";
+  }
+  const text = value.toLocaleString("tr-TR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  });
+  return `${text} sn`;
+}
+
+function formatShare(value) {
+  if (typeof value !== "number" || Number.isNaN(value)) {
+    return "—";
+  }
+  return `${(value * 100).toLocaleString("tr-TR", {
+    minimumFractionDigits: 1,
+    maximumFractionDigits: 1,
+  })}%`;
+}
+
+function hasTalkMetrics(call) {
+  return typeof call?.turnCount === "number" || Array.isArray(call?.speakerShares);
+}
+
 function formatStamp(value) {
   if (!value) {
     return "";
@@ -95,6 +120,7 @@ export default function CallDetailPage() {
   const activeTick = useRef(0);
   const roleSync = useRef("");
   const [call, setCall] = useState(null);
+  const [includeTranscript, setIncludeTranscript] = useState(false);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
@@ -518,8 +544,9 @@ export default function CallDetailPage() {
   const starts = Object.fromEntries(call.segments.map((segment) => [segment.segmentId, segment.startTime]));
 
   return (
-    <section className="max-w-4xl">
-      <Link className="text-sm text-slate-600 underline" to="/calls">
+    <section className="dossier-sheet max-w-4xl">
+      <p className="dossier-banner">Kalite Denetim Dosyası</p>
+      <Link className="no-print text-sm text-slate-600 underline" to="/calls">
         Çağrılara dön
       </Link>
       <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
@@ -558,12 +585,33 @@ export default function CallDetailPage() {
               <p className="text-sm text-slate-600">
                 Özgün AI Puanı: {scoreLabel(call.originalScore)}
               </p>
-            ) : null}
+            ) : (
+              <p className="dossier-original text-sm text-slate-600">
+                Özgün AI Puanı: {scoreLabel(call.originalScore)}
+              </p>
+            )}
           </div>
           {call.errorMessage ? (
             <p className="mt-2 max-w-xl text-sm text-slate-700">{call.errorMessage}</p>
           ) : null}
         </div>
+        <div className="no-print flex flex-col items-end gap-2">
+          <button
+            type="button"
+            className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white"
+            onClick={() => window.print()}
+          >
+            Denetim Dosyasını Yazdır
+          </button>
+          <label className="flex max-w-xs items-start gap-2 text-sm text-slate-700">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={includeTranscript}
+              onChange={(event) => setIncludeTranscript(event.target.checked)}
+            />
+            Yazdırmaya tam transkripti dahil et
+          </label>
         <div className="flex gap-2">
           {call.processingStatus === "Failed" ? (
             <button
@@ -593,15 +641,16 @@ export default function CallDetailPage() {
             </button>
           ) : null}
         </div>
+        </div>
       </div>
 
       {pageError ? (
-        <p className="mt-4 text-sm text-red-700" role="alert">
+        <p className="no-print mt-4 text-sm text-red-700" role="alert">
           {pageError}
         </p>
       ) : null}
 
-      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+      <div className="no-print mt-6 rounded-lg bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <h2 className="font-medium">Müşteri Değerlendirme QR Kodu</h2>
           {call.csatCount > 0 ? (
@@ -663,7 +712,7 @@ export default function CallDetailPage() {
         ) : null}
       </div>
 
-      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+      <div className="no-print mt-6 rounded-lg bg-white p-4 shadow-sm">
         <h2 className="font-medium">Ses kaydı</h2>
         {audioUrl ? (
           <audio
@@ -684,6 +733,52 @@ export default function CallDetailPage() {
 
       <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
         <h2 className="font-medium">Transkript</h2>
+        {hasTalkMetrics(call) ? (
+          <div className="mt-3 rounded-md bg-slate-50 px-3 py-2">
+            <p className="text-sm font-medium text-slate-900">Konuşma Dağılımı & Sessizlik</p>
+            <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
+              <div>
+                <dt className="inline text-slate-500">Temsilci </dt>
+                <dd className="inline">{formatSeconds(call.representativeTalkSeconds)}</dd>
+              </div>
+              <div>
+                <dt className="inline text-slate-500">Müşteri </dt>
+                <dd className="inline">{formatSeconds(call.customerTalkSeconds)}</dd>
+              </div>
+              <div>
+                <dt className="inline text-slate-500">Örtüşme </dt>
+                <dd className="inline">{formatSeconds(call.overlapSeconds)}</dd>
+              </div>
+              <div>
+                <dt className="inline text-slate-500">Sessizlik </dt>
+                <dd className="inline">{formatSeconds(call.silenceSeconds)}</dd>
+              </div>
+              <div>
+                <dt className="inline text-slate-500">En uzun sessizlik </dt>
+                <dd className="inline">{formatSeconds(call.longestSilenceSeconds)}</dd>
+              </div>
+              <div>
+                <dt className="inline text-slate-500">İlk temsilci yanıtı </dt>
+                <dd className="inline">{formatSeconds(call.firstResponseSeconds)}</dd>
+              </div>
+              <div>
+                <dt className="inline text-slate-500">Tur </dt>
+                <dd className="inline">{call.turnCount}</dd>
+              </div>
+            </dl>
+            {Array.isArray(call.speakerShares) && call.speakerShares.length > 0 ? (
+              <p className="mt-2 text-xs text-slate-600">
+                {call.speakerShares
+                  .map((share) => `${share.speakerLabel} ${formatShare(share.share)}`)
+                  .join(" · ")}
+              </p>
+            ) : null}
+          </div>
+        ) : (
+          <p className="mt-3 text-sm text-slate-600">Ölçüm yok</p>
+        )}
+        <div className={includeTranscript ? "print-transcript" : "print-transcript is-off"}>
+        <h3 className="mt-4 text-sm font-medium text-slate-900">Tam transkript</h3>
         {call.segments.length === 0 ? (
           <p className="mt-3 text-sm text-slate-600">Transkript henüz yok.</p>
         ) : (
@@ -723,6 +818,7 @@ export default function CallDetailPage() {
             })}
           </ul>
         )}
+        </div>
       </div>
 
       <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
@@ -786,7 +882,7 @@ export default function CallDetailPage() {
                         <li key={`${entry.segmentId}-${entry.quote}`}>
                           <button
                             type="button"
-                            className="text-left text-sm text-slate-600 underline"
+                            className="print-evidence text-left text-sm text-slate-600 underline"
                             onClick={() => playFrom(starts[entry.segmentId] ?? 0)}
                           >
                             {entry.segmentId}: {entry.quote}
@@ -795,7 +891,7 @@ export default function CallDetailPage() {
                       ))}
                     </ul>
                   ) : null}
-                  <fieldset className="mt-3 flex gap-4 text-sm">
+                  <fieldset className="no-print mt-3 flex gap-4 text-sm">
                     <legend className="sr-only">Karar</legend>
                     {["Yes", "No"].map((value) => (
                       <label key={value} className="inline-flex items-center gap-2">
@@ -812,7 +908,7 @@ export default function CallDetailPage() {
                     ))}
                   </fieldset>
                   {dirty && draft !== item.reviewerDecision ? (
-                    <div className="mt-3">
+                    <div className="no-print mt-3">
                       <label className="block text-sm font-medium text-slate-800" htmlFor={`reason-${item.questionId}`}>
                         Düzeltme gerekçesi
                       </label>
@@ -860,7 +956,7 @@ export default function CallDetailPage() {
                   {item.reviewerDecision || item.overrideReason ? (
                     <button
                       type="button"
-                      className="mt-3 rounded-md border border-violet-300 px-3 py-1.5 text-sm font-medium text-violet-950 disabled:opacity-60"
+                      className="no-print mt-3 rounded-md border border-violet-300 px-3 py-1.5 text-sm font-medium text-violet-950 disabled:opacity-60"
                       onClick={() => revertToAi(item.questionId)}
                       disabled={revertingId === item.questionId}
                     >
@@ -886,7 +982,7 @@ export default function CallDetailPage() {
       {showRoles ? (
         <details
           key={call.callId}
-          className="mt-6 rounded-lg bg-white p-4 shadow-sm"
+          className="no-print mt-6 rounded-lg bg-white p-4 shadow-sm"
           {...(call.processingStatus === "Role Review" ? { open: true } : {})}
         >
           <summary className="cursor-pointer font-medium">
@@ -948,7 +1044,7 @@ export default function CallDetailPage() {
             ))}
           </ul>
         )}
-        <form onSubmit={saveNote} className="mt-4">
+        <form onSubmit={saveNote} className="no-print mt-4">
           <label className="block text-sm font-medium text-slate-800" htmlFor="note">
             Yeni not
           </label>
@@ -975,7 +1071,7 @@ export default function CallDetailPage() {
       </div>
 
       {roleDialog ? (
-        <div className="fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
+        <div className="no-print fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
           <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-lg" role="dialog">
             <h2 className="text-lg font-semibold">Rol düzeltmesini onayla</h2>
             <p className="mt-3 text-sm text-slate-700">
@@ -1006,7 +1102,7 @@ export default function CallDetailPage() {
       ) : null}
 
       {deleteDialog ? (
-        <div className="fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
+        <div className="no-print fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
           <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-lg" role="dialog">
             <h2 className="text-lg font-semibold">{call.callId} silinsin mi?</h2>
             <p className="mt-3 text-sm text-slate-700">

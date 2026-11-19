@@ -10,7 +10,7 @@ const links = [
 export default function AppShell({ companyName, onSignOut, user }) {
   return (
     <div className="flex min-h-screen bg-slate-100 text-slate-900">
-      <aside className="flex w-56 shrink-0 flex-col border-r border-slate-200 bg-white px-4 py-5">
+      <aside className="no-print flex w-56 shrink-0 flex-col border-r border-slate-200 bg-white px-4 py-5">
         <p className="text-lg font-semibold">CallLens</p>
         <p className="mt-1 text-sm text-slate-600">{companyName}</p>
         <nav className="mt-6 flex flex-col gap-1">

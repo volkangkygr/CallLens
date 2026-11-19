@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 19 Kasım 2026
-**Aktif faz:** Faz 15 tamamlandı — saha iyileştirmeleri (v1.6.0). `./venv/bin/pytest` 150 test. Frontend `node --test` 20 senaryo. `currentScore` formülü ve 15s/3s yoklama aralığı değişmedi.
+**Aktif faz:** Faz 17 tamamlandı — inceleme öncelik masası, tarih aralıklı performans ve yazdırılabilir kalite denetim dosyası (v1.8.0). Ek Gemini çağrısı ve ek model yoktur. `BR-02`, `BR-03` ve `BR-06` formülleri değişmedi.
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -39,7 +39,7 @@
 - [x] Konuşma hattı Turn-First oldu: `ffmpeg` ile 16 kHz mono, `highpass=80`, `lowpass=7500`, `loudnorm`; ardından Pyannote; model boşaltıldıktan sonra kesit bazlı `mlx-whisper`. `C-005` yeniden işlendi. Açılışta «İyi günler efendim.» ve «Hüseyin Bey ile mi görüşüyorum?» ayrı segmentlerde duruyor. Servis cümlesi «İstiklal servislerini arıyorum» olarak yazıldı. Dört tek kelimelik segment kaldı. fp16 turbo tepe RSS 1411,4 MB olduğu için model `q4`e indirilmedi. Değerlendirme yeniden yazıldı: `SPEAKER_01` temsilci, `SPEAKER_00` müşteri, `Final`, güncel puan 50,0.
 - [x] `POST /api/calls/{callId}/notes` yazarı ve zamanı olan genel not ekler. Puan yazılmaz.
 - [x] `DELETE /api/calls/{callId}` çağrıyı `Deleting` yapar, açık görevleri `Invalidated` işaretler, sonra sesi ve alt koleksiyonları siler. Yarım silme `503` döner; çağrı erişilemez kalır ve listeden sürdürülebilir.
-- [x] `GET /api/performance` oturum şirketinin güncel `Final` çağrılarından şirket ortalamasını, temsilci ortalamalarını, ayrı çağrı noktalarını ve `S-001 / v1` biçiminde ölçüt yüzdelerini hesaplar. Uygun veri yoksa ortalama `null` döner. Bilinmeyen temsilci `404` olur. Tarih aralığı filtresi yoktur.
+- [x] `GET /api/performance` oturum şirketinin güncel `Final` çağrılarından şirket ortalamasını, temsilci ortalamalarını, ayrı çağrı noktalarını ve `S-001 / v1` biçiminde ölçüt yüzdelerini hesaplar. Uygun veri yoksa ortalama `null` döner. Bilinmeyen temsilci `404` olur.
 - [x] Performans ekranı şirket özetini, temsilci tablosunu, aynı tarihteki çağrıları ayrı noktalar olarak ve soru sürümlerini ayrı çubuklar olarak gösterir. Sayı yoksa `0` yerine «Gösterilecek veri yok» yazar.
 - [x] Müşteri CSAT oyu girişsiz public uçtan alınır. Ortalama ve son oy çağrıda durur. Rubrik `>= 80` ve CSAT `<= 2`, ya da rubrik `<= 50` ve CSAT `>= 4` ise `csatMismatchFlag` açılır. Bayrak puan değişince yeniden hesaplanır. Rol düzeltmesi oyları silmez. CSAT performans ortalamasına girmez.
 - [x] `python -m unittest discover` 119 testle geçti. Yeni senaryolar `tests/test_csat.py` içindedir.
@@ -55,6 +55,8 @@
 - [x] `POST /api/representatives/{rep_id}/coaching-summary` yalnız **AI Koçluk Özeti Oluştur** ile çalışır. Son 10 kesin çağrının sık `No` başlıkları ve CSAT yorumları 4 kademeli zincire gider; transkript gitmez. Sonuç `coachingSummary` ve `coachingSourceCallIds` olarak saklanır. Kaynak kümesi aynıysa önbellek döner. Yükleme çoklu dosyayı sırayla doğrular. MP3/WAV ve 50 MB dışındakiler reddedilir, geçerli olanlar tek aktif kuyruğa yazılır. Özet ekranda kalır.
 - [x] `./venv/bin/pytest` 142 testle geçti. `node --test` 20 senaryoyu geçti: 5 ses senkronu, 9 süzgeç, 4 CSV, 2 toplu yükleme. `npm run build` üretim demetini yazdı.
 - [x] Faz 15: diyarizasyon 2–4 konuşmacı kabul eder. Geçerli rol tam bir temsilci ve en az bir müşteridir; aksi `Role Review` olur. Çağrı detayı 2, 3 veya 4 konuşmacıda bu seçimi kaydeder. Gemini `500` / `503` / `504` yedek modele düşer. Çağrı özeti `manualOverrideCount`, `knockoutFailed`, `sentiment` ve `escalationRisk` taşır; 3 saniyelik yoklama bu rozetleri açık çağrıya yazar. 0,35 saniyenin altındaki izole tur elenir; 0,65 saniyelik açılış ayrı kalır. `./venv/bin/pytest` 150 test. Frontend `node --test` 20 senaryo.
+- [x] Faz 16: `talk_metrics` segment birleşiminden temsilci, müşteri, tek sayılan örtüşme, iç sessizlik, ilk temsilci başlangıcı, tur ve etiket payını yazar. Ek Gemini çağrısı ve ek model yoktur. `Role Review` rol sürelerini boş bırakır. Rol düzeltmesi, silme ve başarısız adım telemetriyi temizler. Tamamlanan değerlendirme görev sürelerini çağrı belgesine kopyalar. Kalibrasyon sayaçları karar anında güncellenir. Performans kartları uyum oranını, değiştirilen madde sayısını, puan sapmasını, medyan aktif süreyi ve 900 saniye eşiğini gösterir. Eski çağrıda alan yoksa ölçüm yoktur. `./venv/bin/pytest` 164 test. Frontend `node --test` 20 senaryo. `npm run build` geçti.
+- [x] Faz 17: `prioritizeCalls` yüklü çağrı dizisini kritik ihlal, eskalasyon, CSAT–rubrik çelişkisi, geçici değerlendirme, rol incelemesi ve başarısız işlem sırasında dizer. Çağrılar sayfası en acil beş kartı gösterir. 15 saniyelik `summary=true` yoklaması süzgeci silmez. `GET /api/performance` `from` ve `to` parametreleri BR-06 sonrasında kümeyi daraltır; boş aralıkta ortalamalar `null` kalır. Çağrı detayında yazdırma görünümü gezinme, ses ve form düğmelerini gizler; tam transkript onay kutusuna bağlıdır. Yeni Gemini çağrısı yoktur. `./venv/bin/pytest` 168 test. Frontend `node --test` 22 senaryo. `npm run build` geçti.
 
 ## Senaryo doğrulaması
 - SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.
@@ -83,6 +85,6 @@ Eldeki kayıt Şirket A `C-001`: 175,0 saniye, 4,2 MB MP3. On dakikalık kayıt 
 Chrome masaüstü, geliştirme sunucusu, şirkette 1 çağrı. Belge yüklemesi 39–117 ms. İlk veri yanıtları: çağrı listesi 416 ms, çağrı detayı 1251 ms, sorular 365 ms, performans 1542 ms. Ses isteği 3078 ms sürdü ve detay süresi hesabının dışındadır. React `StrictMode` aynı isteği ikinci kez attı; ikinci yanıtlar 791 ms, 3034 ms, 1517 ms ve 2402 ms oldu. Safari bu oturumda ölçülmedi.
 
 ## Sıradaki adım
-1. Faz 15 bitti. Eski çağrılar yeniden diyarize edilmedi. Yeni yüklemeler 2–4 konuşmacı ve bir temsilci kuralını kullanır.
+1. Faz 17 bitti. Eski çağrılarda konuşma süresi, kalibrasyon sayacı ve işlem süresi yoktur; yeni tamamlanan değerlendirmeler bu alanları yazar.
 2. On dakikalık kayıtla NFR-10 turunu ve Safari sayfa ölçümünü tamamlamak. Ölçüm Turn-First `mlx-whisper` turbo ile yapılacak.
 3. Jüri sunumunda uygulamayı Cloudflare tünel adresinden açıp çağrı detayındaki QR ile telefondan oy vermek. Localhost origin’i telefona açılmaz.

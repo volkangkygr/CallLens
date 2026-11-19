@@ -40,6 +40,7 @@ def load_company_performance(company_id: str, *, include_criteria: bool = True) 
                     else _evaluation_from_call(data, revision)
                 ),
                 **_csat_fields(data),
+                **_telemetry_fields(data),
             }
         )
     return {
@@ -117,6 +118,32 @@ def _csat_fields(data: dict) -> dict:
         "csatCount": count,
         "csatMismatchFlag": data.get("csatMismatchFlag") is True,
     }
+
+
+def _telemetry_fields(data: dict) -> dict:
+    return {
+        "originalScore": _score(data.get("originalScore")),
+        "aiYesNoCount": _count(data.get("aiYesNoCount")),
+        "reviewerOverrideCount": _count(data.get("reviewerOverrideCount")),
+        "uncertaintyCount": _count(data.get("uncertaintyCount")),
+        "humanResolvedCount": _count(data.get("humanResolvedCount")),
+        "activeSeconds": _duration(data.get("activeSeconds")),
+        "queueWaitSeconds": _duration(data.get("queueWaitSeconds")),
+        "endToEndSeconds": _duration(data.get("endToEndSeconds")),
+    }
+
+
+def _duration(value: object) -> float | None:
+    number = _score(value)
+    if number is None or number < 0:
+        return None
+    return number
+
+
+def _count(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return None
+    return value
 
 
 def _score(value: object) -> float | None:

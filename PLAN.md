@@ -95,3 +95,13 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Gemini `500`, `503` ve `504` hataları, `429` ve `404` gibi yedek `flash-lite` modeline düşer. Değerlendirme ve koçluk aynı kapıyı kullanır. `400` ve zaman aşımı yedek modele geçmez.
 - [x] `GET /api/calls/{callId}/summary` `manualOverrideCount`, `knockoutFailed`, `sentiment` ve `escalationRisk` döner. Detay yoklaması bu alanları açık çağrıya yazar; segment listesini yeniden okumaz.
 - [x] 0,35 saniyenin altındaki izole konuşma turu transkriptten çıkar. Aynı konuşmacı sonra devam ediyorsa kısa açılış durur. 0,65 saniyelik açılış birleştirme koruması değişmez.
+
+## Faz 16: Operasyonel konuşma telemetrisi, kalibrasyon ve işlem süresi (v1.7.0)
+- [x] Segment zamanlarından temsilci ve müşteri süresi, tek sayılan örtüşme, iç sessizlik, en uzun sessizlik, ilk temsilci başlangıcı, tur sayısı ve etiket payı hesaplanır. Puan formülüne girmez. `Role Review` yalnız etiket sürelerini yazar. Rol düzeltmesi, silme ve başarısız adım bu alanları temizler; yeni değerlendirme yeniden hesaplar.
+- [x] Değerlendirme `Completed` olunca görevdeki `queueWaitSeconds`, `activeSeconds` ve `endToEndSeconds` çağrı belgesine kopyalanır. `processingTasks` taranmaz. Performans ekranı ölçülen çağrı sayısını, medyan aktif süreyi ve 900 saniye eşiğini gösterir.
+- [x] İlk değerlendirme ve her karar kaydı `aiYesNoCount`, `reviewerOverrideCount`, `uncertaintyCount` ve `humanResolvedCount` yazar. Performans, kesin çağrılarda karar uyum oranını, değiştirilen madde sayısını ve `currentScore - originalScore` ortalamasını döner. Bu sayılar rubrik ortalamasına girmez.
+
+## Faz 17: İnceleme öncelik masası, tarih aralığı ve denetim dosyası (v1.8.0)
+- [x] Çağrı listesindeki yüklü dizi, ek okuma olmadan öncelik sırasına girer: kritik ihlal, eskalasyon, CSAT–rubrik çelişkisi, geçici değerlendirme, rol incelemesi, başarısız işlem. Şerit en acil beş çağrıyı açar. `summary=true` yoklaması süzgeci silmez.
+- [x] `GET /api/performance` isteğe bağlı `from` ve `to` alır. Aralık, BR-06 uygunluğundan sonra rubrik, ölçüt, CSAT, kalibrasyon ve işlem süresi hesabını daraltır. Uygun çağrı yoksa ortalama `null` kalır. `companyId` sorguda yoktur.
+- [x] Çağrı detayı yazdırma görünümü gezinmeyi, ses denetimlerini ve form düğmelerini gizler. Puanlar backend metnidir. Tam transkript varsayılan olarak kapalıdır.

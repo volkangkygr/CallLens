@@ -19,6 +19,25 @@ def processing_durations(
     return durations
 
 
+DURATION_FIELDS = ("queueWaitSeconds", "activeSeconds", "endToEndSeconds")
+NFR10_ACTIVE_SECONDS = 900
+
+
+def call_duration_update(durations: dict | None) -> dict[str, float | None]:
+    source = durations if isinstance(durations, dict) else {}
+    update: dict[str, float | None] = {field: None for field in DURATION_FIELDS}
+    for field in DURATION_FIELDS:
+        value = source.get(field)
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
+            continue
+        update[field] = float(value)
+    return update
+
+
+def cleared_duration_update() -> dict[str, None]:
+    return {field: None for field in DURATION_FIELDS}
+
+
 def _seconds_between(start: datetime | None, end: datetime | None) -> float | None:
     if not isinstance(start, datetime) or not isinstance(end, datetime):
         return None

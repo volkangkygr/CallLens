@@ -80,7 +80,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
             True,
             _duration_ms(role_started),
         )
-        _role_review(work)
+        _role_review(work, raw_segments)
         return _Outcome("role_unresolved")
     assessment = None
     rejected: EvaluationRejected | None = None
@@ -132,10 +132,10 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
         _duration_ms(role_started),
     )
     if assessment.kind == "role_review" or assessment.evaluation is None:
-        _role_review(work)
+        _role_review(work, raw_segments)
         return _Outcome("role_unresolved")
     try:
-        saved = save_completed_evaluation(work, assessment.evaluation)
+        saved = save_completed_evaluation(work, assessment.evaluation, raw_segments)
     except Exception as error:
         return _fail(work, "evaluation_failed", "evaluation", error)
     if not saved:
@@ -189,9 +189,9 @@ def _failure_fields(
     return describe_failure(error)
 
 
-def _role_review(work: TaskWork) -> None:
+def _role_review(work: TaskWork, segments: list[dict]) -> None:
     try:
-        outcome = complete_role_review(work, ROLE_REVIEW_MESSAGE)
+        outcome = complete_role_review(work, ROLE_REVIEW_MESSAGE, segments)
     except Exception as error:
         error_type, error_detail = describe_failure(error)
         _log(work, "evaluation_failed", error_type, error_detail)

@@ -39,6 +39,12 @@ class EvaluationItemResponse(BaseModel):
     overrideReason: str | None = None
 
 
+class SpeakerShareResponse(BaseModel):
+    speakerLabel: str
+    seconds: float
+    share: float
+
+
 class NoteResponse(BaseModel):
     noteId: str
     content: str
@@ -75,6 +81,14 @@ class CallDetailResponse(BaseModel):
     knockoutFailed: bool = False
     sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
     escalationRisk: bool = False
+    representativeTalkSeconds: float | None = None
+    customerTalkSeconds: float | None = None
+    overlapSeconds: float | None = None
+    silenceSeconds: float | None = None
+    longestSilenceSeconds: float | None = None
+    firstResponseSeconds: float | None = None
+    turnCount: int | None = None
+    speakerShares: list[SpeakerShareResponse] | None = None
     csatComments: list[str] = []
     segments: list[SegmentResponse]
     questions: list[QuestionSnapshotResponse]

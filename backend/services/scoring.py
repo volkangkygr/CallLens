@@ -57,6 +57,37 @@ def knockout_failed(items: list[KnockoutItem]) -> bool:
     return False
 
 
+def calibration_counts(items: list[ScoredItem]) -> dict[str, int]:
+    ai_yes_no = 0
+    overrides = 0
+    uncertainty = 0
+    human_resolved = 0
+    for item in items:
+        if item.ai_answer in ANSWERED:
+            ai_yes_no += 1
+            if item.reviewer_decision in ANSWERED and item.reviewer_decision != item.ai_answer:
+                overrides += 1
+        elif item.reviewer_decision in ANSWERED:
+            human_resolved += 1
+        if item.uncertainty_flag:
+            uncertainty += 1
+    return {
+        "aiYesNoCount": ai_yes_no,
+        "reviewerOverrideCount": overrides,
+        "uncertaintyCount": uncertainty,
+        "humanResolvedCount": human_resolved,
+    }
+
+
+def cleared_calibration() -> dict[str, None]:
+    return {
+        "aiYesNoCount": None,
+        "reviewerOverrideCount": None,
+        "uncertaintyCount": None,
+        "humanResolvedCount": None,
+    }
+
+
 def evaluation_status(items: list[ScoredItem]) -> str:
     if not items:
         return "Provisional"

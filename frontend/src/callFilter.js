@@ -105,6 +105,56 @@ function sameIdentity(name, id) {
   return label !== "" && label === key;
 }
 
+const PRIORITY_REASONS = [
+  { rank: 1, reason: "Kritik İhlal", match: (call) => call?.knockoutFailed === true },
+  { rank: 2, reason: "Eskalasyon Riski", match: (call) => call?.escalationRisk === true },
+  { rank: 3, reason: "CSAT–Rubrik Çelişkisi", match: (call) => call?.csatMismatchFlag === true },
+  {
+    rank: 4,
+    reason: "Geçici / Unresolved",
+    match: (call) => call?.evaluationStatus === "Provisional",
+  },
+  { rank: 5, reason: "Role Review", match: (call) => call?.processingStatus === "Role Review" },
+  { rank: 6, reason: "Failed", match: (call) => call?.processingStatus === "Failed" },
+];
+
+export const REVIEW_PRIORITY_LIMIT = 5;
+
+function priorityOf(call) {
+  if (!call || call.processingStatus === "Deleting") {
+    return null;
+  }
+  return PRIORITY_REASONS.find((entry) => entry.match(call)) ?? null;
+}
+
+function priorityDate(call) {
+  return isIsoDate(call?.callDate) ? call.callDate : "9999-99-99";
+}
+
+export function prioritizeCalls(calls, limit = REVIEW_PRIORITY_LIMIT) {
+  const ranked = [];
+  for (const call of Array.isArray(calls) ? calls : []) {
+    const priority = priorityOf(call);
+    if (!priority) {
+      continue;
+    }
+    ranked.push({ call, rank: priority.rank, reason: priority.reason });
+  }
+  ranked.sort((left, right) => {
+    if (left.rank !== right.rank) {
+      return left.rank - right.rank;
+    }
+    const leftDate = priorityDate(left.call);
+    const rightDate = priorityDate(right.call);
+    if (leftDate !== rightDate) {
+      return leftDate < rightDate ? -1 : 1;
+    }
+    return String(left.call?.callId ?? "").localeCompare(String(right.call?.callId ?? ""), "tr");
+  });
+  const cap = Number.isInteger(limit) && limit > 0 ? limit : REVIEW_PRIORITY_LIMIT;
+  return ranked.slice(0, cap);
+}
+
 export function representativeOptions(calls) {
   const seen = new Map();
   for (const call of Array.isArray(calls) ? calls : []) {
