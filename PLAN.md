@@ -24,7 +24,7 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 
 ## Faz 3: İş kuyruğu ve konuşma işleme (UC-04 adım 5–6, FR-06)
 - [x] Firestore transaction ile uygulama genelinde tek `Active` görev. İkinci çağrı `Pending` kalır. İşçi yeniden başlayınca yarım görevi aynı kilit kuralıyla sürdürür.
-- [x] M1 bütçesi: `faster-whisper` `small` `int8`, ardından `pyannote.audio`. İkisi birden kalıcı yüklenmez. `medium` ve `large` kullanılmaz.
+- [x] M1 bütçesi: konuşma hattı Faz 7’deki Turn-First sırasıdır (`pyannote.audio`, ardından `mlx-whisper` `mlx-community/whisper-large-v3-turbo`). İkisi birden kalıcı yüklenmez. Tepe RSS 2500 MB’ı aşarsa model `q4` olur.
 - [x] İki konuşmacı etiketi yoksa değerlendirme başlamaz; çağrı açıklamayla `Failed` olur. Transkript segmentleri `segments/{segmentId}` altındadır. Roller segment metnine gömülmez.
 - [x] Başarısız adım ara çıktıyı silmez. Yeniden deneme aynı `callId` ile ilk eksik adımdan kuyruğa girer (SC-10).
 
@@ -65,3 +65,8 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] CSAT ortalaması oy ağırlıklıdır ve BR-06 rubrik ortalamasına girmez. `Deleting` çağrı dışarıda kalır. Oy yoksa ortalama `null`dır.
 - [x] Performans ekranı şirket CSAT ortalamasını, uyumsuzluk sayısını, temsilci tablosunu ve rubrik–CSAT çubuklarını gösterir. Görünür sekme 15 saniyede bir sessiz yenilenir. Ölçüt çubukları yoklamada yeniden okunmaz.
 - [x] Firestore kota koruması: çağrı detayı 3 saniyede bir yalnızca çağrı belgesini okur; tam detay durum, puan, CSAT sayısı veya işlem adımı değişince yenilenir. Liste ve performans 15 saniyede bir çağrı belgelerini okur. Sekme görünür olunca ve Yenile ile tam veri gelir. İşçi kuyruk boşken 10 saniye uyur; yükleme, yeniden deneme veya rol düzeltmesi işçiyi uyandırır.
+
+## Faz 10: Ses ve transkript senkronu (v1.1)
+- [x] Veri şeması değişmez. Aktif segment `startTime <= t < endTime` kuralıyla seçilir; çakışmada küçük `order` kazanır. Aralıkta, boş listede ve negatif zamanda seçim yoktur.
+- [x] Çağrı detayında balon ve kanıt tıklaması aynı saniyeye atlar. Çalma ve sarma sırasında aktif balon vurgulanır, segment kimliği görünür ve satır görünür alanda kalır. Ses veya transkript yokken vurgu yoktur.
+- [x] Seçim `frontend/src/audioSync.js` içindedir ve `node --test` ile doğrulanır. Yeni API, Gemini isteği ve Firestore okuması yoktur. Puan ve yoklama aralığı değişmez.

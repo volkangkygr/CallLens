@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
-**Son güncelleme:** 18 Kasım 2026
-**Aktif faz:** Faz 9 tamamlandı — Canlı QR CSAT, CSAT sıfırlama, performans CSAT grafiği ve Firestore kota koruması
+**Son güncelleme:** 19 Kasım 2026
+**Aktif faz:** Faz 10 tamamlandı — Ses ve transkript senkronu (v1.1). Çekirdek aynı kod tabanında kalır; `python -m unittest discover` 127 test.
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -47,6 +47,7 @@
 - [x] `GET /api/performance` temsilci ve şirket için oy ağırlıklı `csatAverage`, oy sayısı, oylu çağrı sayısı ve uyumsuzluk sayısını döner. Rubrik `companyAverage` yalnız güncel `Final` çağrılardandır. `Deleting` ve CSAT alanı olmayan eski çağrı CSAT ortalamasına girmez; oy yoksa ortalama `null`dır.
 - [x] Performans ekranı Ortalama CSAT ve Rubrik–CSAT uyumsuzluğu kartlarını, temsilci tablosunda `Ort. CSAT` ile uyumsuzluk sütununu ve rubrik–CSAT gruplu çubuk grafiğini gösterir. CSAT yoksa `Henüz yok`. Görünür sekme 15 saniyede bir sessiz yenilenir; ölçüt çubukları bu turda okunmaz. `tests.test_performance` CSAT senaryolarını korur.
 - [x] Firestore 429 kota koruması: `GET /api/calls/{callId}/summary` tek çağrı belgesidir ve detay sayfası bunu 3 saniyede bir okur. Segment, kalem, not ve oy listesi ancak sayfa açılışında, manuel işlemde veya `processingStatus` / `csatCount` / `currentScore` / `processingStage` değişince yüklenir. Ses dosyası çağrı kimliği değişmeden yeniden indirilmez. Liste `summary=true` ile 15 saniyede bir yalnız çağrı belgelerini okur. Performans `includeCriteria=false` ile aynı aralıkta değerlendirme kalemlerini atlar. Sekme görünür olunca ve Yenile tam veriyi çeker. İşçi boşta 10 saniye bekler; yeni çağrı, yeniden deneme ve rol düzeltmesi beklemeyi keser.
+- [x] Çağrı detayında transkript balonu segment kimliğini gösterir. Oynatma konumu `startTime <= t < endTime` ile aktif balonu vurgular; çakışmada küçük `order` seçilir. Aralıkta vurgu kalkar. Balon ve kanıt tıklaması mevcut atlamayı kullanır. Aktif satır görünür alanda kalır. Şema, puan ve yoklama aralığı değişmedi. `frontend` içinde `node --test src/audioSync.test.js` 5 senaryoyu geçti.
 
 ## Senaryo doğrulaması
 - SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.
@@ -75,5 +76,6 @@ Eldeki kayıt Şirket A `C-001`: 175,0 saniye, 4,2 MB MP3. On dakikalık kayıt 
 Chrome masaüstü, geliştirme sunucusu, şirkette 1 çağrı. Belge yüklemesi 39–117 ms. İlk veri yanıtları: çağrı listesi 416 ms, çağrı detayı 1251 ms, sorular 365 ms, performans 1542 ms. Ses isteği 3078 ms sürdü ve detay süresi hesabının dışındadır. React `StrictMode` aynı isteği ikinci kez attı; ikinci yanıtlar 791 ms, 3034 ms, 1517 ms ve 2402 ms oldu. Safari bu oturumda ölçülmedi.
 
 ## Sıradaki adım
-1. On dakikalık kayıtla NFR-10 turunu ve Safari sayfa ölçümünü tamamlamak. Ölçüm Turn-First `mlx-whisper` turbo ile yapılacak.
-2. Jüri sunumunda uygulamayı Cloudflare tünel adresinden açıp çağrı detayındaki QR ile telefondan oy vermek. Localhost origin’i telefona açılmaz.
+1. Faz 10 bitti. Sıradaki ürün adımı Faz 11: çağrı listesi süzgeci ve bellekteki listeden CSV. Bu turda başlanmadı.
+2. On dakikalık kayıtla NFR-10 turunu ve Safari sayfa ölçümünü tamamlamak. Ölçüm Turn-First `mlx-whisper` turbo ile yapılacak.
+3. Jüri sunumunda uygulamayı Cloudflare tünel adresinden açıp çağrı detayındaki QR ile telefondan oy vermek. Localhost origin’i telefona açılmaz.

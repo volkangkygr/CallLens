@@ -2,7 +2,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
 import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
+import { activeSegment } from "../audioSync";
 import { MismatchBadge, callBadge, csatSummary, sameIdentity, scoreLabel } from "./CallsPage";
+
+const ACTIVE_TICK_MS = 250;
 
 const ANSWER_LABELS = {
   Yes: "Evet",
@@ -67,12 +70,15 @@ export default function CallDetailPage() {
   const navigate = useNavigate();
   const { user } = useOutletContext();
   const audioRef = useRef(null);
+  const segmentRefs = useRef(new Map());
+  const activeTick = useRef(0);
   const roleSync = useRef("");
   const [call, setCall] = useState(null);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
   const [audioError, setAudioError] = useState("");
+  const [activeSegmentId, setActiveSegmentId] = useState("");
   const [drafts, setDrafts] = useState({});
   const [reasons, setReasons] = useState({});
   const [savingId, setSavingId] = useState("");
@@ -203,6 +209,7 @@ export default function CallDetailPage() {
     let objectUrl = "";
     setAudioUrl("");
     setAudioError("");
+    setActiveSegmentId("");
     user
       .getIdToken()
       .then((token) => apiBlob(`/api/calls/${callId}/audio`, { token }))
@@ -245,6 +252,32 @@ export default function CallDetailPage() {
     setRoleChoices(next);
   }, [call]);
 
+  const syncActiveSegment = useCallback((timeSeconds, force) => {
+    const now = performance.now();
+    if (!force && now - activeTick.current < ACTIVE_TICK_MS) {
+      return;
+    }
+    activeTick.current = now;
+    const segments = call?.segments;
+    if (!audioUrl || !segments?.length) {
+      setActiveSegmentId((current) => (current === "" ? current : ""));
+      return;
+    }
+    const match = activeSegment(segments, timeSeconds);
+    const nextId = match?.segmentId ?? "";
+    setActiveSegmentId((current) => (current === nextId ? current : nextId));
+  }, [audioUrl, call]);
+
+  useEffect(() => {
+    if (!activeSegmentId) {
+      return;
+    }
+    segmentRefs.current.get(activeSegmentId)?.scrollIntoView({
+      block: "nearest",
+      behavior: "smooth",
+    });
+  }, [activeSegmentId]);
+
   function playFrom(startTime) {
     const audio = audioRef.current;
     if (!audio) {
@@ -252,6 +285,14 @@ export default function CallDetailPage() {
     }
     audio.currentTime = Number(startTime) || 0;
     audio.play().catch(() => {});
+  }
+
+  function onAudioTime(event) {
+    syncActiveSegment(event.currentTarget.currentTime, false);
+  }
+
+  function onAudioSeeked(event) {
+    syncActiveSegment(event.currentTarget.currentTime, true);
   }
 
   async function saveDecision(questionId) {
@@ -601,7 +642,14 @@ export default function CallDetailPage() {
       <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
         <h2 className="font-medium">Ses kaydı</h2>
         {audioUrl ? (
-          <audio ref={audioRef} className="mt-3 w-full" controls src={audioUrl} />
+          <audio
+            ref={audioRef}
+            className="mt-3 w-full"
+            controls
+            src={audioUrl}
+            onTimeUpdate={onAudioTime}
+            onSeeked={onAudioSeeked}
+          />
         ) : null}
         {audioError ? (
           <p className="mt-3 text-sm text-red-700" role="alert">
@@ -616,20 +664,39 @@ export default function CallDetailPage() {
           <p className="mt-3 text-sm text-slate-600">Transkript henüz yok.</p>
         ) : (
           <ul className="mt-3 flex flex-col gap-2">
-            {call.segments.map((segment) => (
-              <li key={segment.segmentId}>
-                <button
-                  type="button"
-                  className="w-full rounded-md border border-slate-200 px-3 py-2 text-left hover:bg-slate-50"
-                  onClick={() => playFrom(segment.startTime)}
-                >
-                  <span className="text-xs font-medium text-slate-500">
-                    {speakerTitle(segment.speakerLabel, call.speakerRoles)} · {segment.speakerLabel}
-                  </span>
-                  <span className="mt-1 block text-sm text-slate-900">{segment.text}</span>
-                </button>
-              </li>
-            ))}
+            {call.segments.map((segment) => {
+              const active = audioUrl && segment.segmentId === activeSegmentId;
+              return (
+                <li key={segment.segmentId}>
+                  <button
+                    type="button"
+                    ref={(node) => {
+                      if (node) {
+                        segmentRefs.current.set(segment.segmentId, node);
+                      } else {
+                        segmentRefs.current.delete(segment.segmentId);
+                      }
+                    }}
+                    aria-current={active ? "true" : undefined}
+                    className={`w-full rounded-md border px-3 py-2 text-left ${
+                      active
+                        ? "border-sky-500 bg-sky-50"
+                        : "border-slate-200 hover:bg-slate-50"
+                    }`}
+                    onClick={() => playFrom(segment.startTime)}
+                  >
+                    <span className="text-xs font-medium text-slate-500">
+                      {segment.segmentId}
+                      {" · "}
+                      {speakerTitle(segment.speakerLabel, call.speakerRoles)}
+                      {" · "}
+                      {segment.speakerLabel}
+                    </span>
+                    <span className="mt-1 block text-sm text-slate-900">{segment.text}</span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
