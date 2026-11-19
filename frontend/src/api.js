@@ -1,4 +1,4 @@
-const apiBase = import.meta.env.VITE_API_BASE_URL ?? "http://127.0.0.1:8000";
+const apiBase = import.meta.env.VITE_API_BASE_URL ?? "";
 
 function errorFromPayload(payload) {
   const detail = payload.detail;
@@ -25,6 +25,28 @@ export async function apiRequest(path, { token, method = "GET", body } = {}) {
     }
     return null;
   }
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(errorFromPayload(payload));
+    error.status = response.status;
+    throw error;
+  }
+  return payload;
+}
+
+export async function publicRequest(path, { method = "GET", body, token } = {}) {
+  const headers = {};
+  if (token) {
+    headers["X-Csat-Token"] = token;
+  }
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  const response = await fetch(`${apiBase}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     const error = new Error(errorFromPayload(payload));

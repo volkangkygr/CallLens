@@ -64,6 +64,14 @@ class CallDetailResponse(BaseModel):
     isManuallyOverridden: bool = False
     lastOverriddenBy: str | None = None
     lastOverriddenAt: str | None = None
+    csatToken: str | None = None
+    csatScore: float | None = None
+    csatCount: int = 0
+    csatLastScore: int | None = None
+    csatLastComment: str | None = None
+    csatUpdatedAt: str | None = None
+    csatMismatchFlag: bool = False
+    csatComments: list[str] = []
     segments: list[SegmentResponse]
     questions: list[QuestionSnapshotResponse]
     items: list[EvaluationItemResponse]

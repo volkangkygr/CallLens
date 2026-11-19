@@ -9,6 +9,7 @@ from api.auth import router as auth_router
 from api.calls import router as calls_router
 from api.health import router as health_router
 from api.performance import router as performance_router
+from api.public_csat import router as public_csat_router
 from api.questions import router as questions_router
 from api.representatives import router as representatives_router
 from core.config import ensure_audio_dir
@@ -41,9 +42,10 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Authorization", "Content-Type"],
+    allow_headers=["Authorization", "Content-Type", "X-Csat-Token"],
 )
 app.include_router(health_router)
+app.include_router(public_csat_router)
 app.include_router(auth_router)
 app.include_router(questions_router)
 app.include_router(performance_router)

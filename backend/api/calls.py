@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse
 from api.deps import get_current_reviewer
 from schemas.auth import MeResponse
 from schemas.calls import CallResponse
+from schemas.csat import CsatLinkResponse
 from schemas.review import CallDetailResponse, DecisionWrite, NoteWrite, RevertWrite, RolesWrite
 from services.audio_files import MSG_FILE, UploadRejected, copy_limited, inspect_audio
 from services.calls import (
@@ -23,6 +24,7 @@ from services.calls import (
     retry_failed_call,
     store_upload,
 )
+from services.csat import create_csat_link, reset_csat
 from services.review import (
     MSG_DELETE_INCOMPLETE,
     DeleteIncomplete,
@@ -121,6 +123,34 @@ async def get_call_audio(
         logger.error("errorCategory=audio_read_failed")
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
     return FileResponse(path, media_type=media_type, filename=path.name)
+
+
+@router.post("/{call_id}/csat-link", response_model=CsatLinkResponse)
+async def post_csat_link(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CsatLinkResponse:
+    try:
+        return create_csat_link(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except Exception:
+        logger.error("callId=%s stage=csat event=link_failed errorCategory=csat_link_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
+
+
+@router.delete("/{call_id}/csat", response_model=CallDetailResponse)
+async def delete_csat(
+    call_id: str,
+    reviewer: MeResponse = Depends(get_current_reviewer),
+) -> CallDetailResponse:
+    try:
+        return reset_csat(reviewer.companyId, call_id)
+    except CallNotFoundError:
+        raise HTTPException(status_code=404, detail=MSG_CALL_MISSING) from None
+    except Exception:
+        logger.error("callId=%s stage=csat event=reset_failed errorCategory=csat_reset_failed", call_id)
+        raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
 
 
 @router.get("/{call_id}", response_model=CallDetailResponse)

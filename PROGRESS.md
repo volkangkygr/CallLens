@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 18 Kasım 2026
-**Aktif faz:** Faz 7 — Konuşma ayrımı ve değerlendirme kalitesi
+**Aktif faz:** Faz 8 tamamlandı — Canlı QR müşteri memnuniyeti
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -41,6 +41,9 @@
 - [x] `DELETE /api/calls/{callId}` çağrıyı `Deleting` yapar, açık görevleri `Invalidated` işaretler, sonra sesi ve alt koleksiyonları siler. Yarım silme `503` döner; çağrı erişilemez kalır ve listeden sürdürülebilir.
 - [x] `GET /api/performance` oturum şirketinin güncel `Final` çağrılarından şirket ortalamasını, temsilci ortalamalarını, ayrı çağrı noktalarını ve `S-001 / v1` biçiminde ölçüt yüzdelerini hesaplar. Uygun veri yoksa ortalama `null` döner. Bilinmeyen temsilci `404` olur. Tarih aralığı filtresi yoktur.
 - [x] Performans ekranı şirket özetini, temsilci tablosunu, aynı tarihteki çağrıları ayrı noktalar olarak ve soru sürümlerini ayrı çubuklar olarak gösterir. Sayı yoksa `0` yerine «Gösterilecek veri yok» yazar.
+- [x] Müşteri CSAT oyu girişsiz public uçtan alınır. Ortalama ve son oy çağrıda durur. Rubrik `>= 80` ve CSAT `<= 2`, ya da rubrik `<= 50` ve CSAT `>= 4` ise `csatMismatchFlag` açılır. Bayrak puan değişince yeniden hesaplanır. Rol düzeltmesi oyları silmez. CSAT performans ortalamasına girmez.
+- [x] `python -m unittest discover` 119 testle geçti. Yeni senaryolar `tests/test_csat.py` içindedir.
+- [x] CSAT metni yalnızca ortalama ve oy sayısıdır (`4,0 / 5 (2 oy)`). Son müşteri yorumu çağrı detayında görünür. `DELETE /api/calls/{callId}/csat` deneme oylarını siler, token’ı bırakır.
 
 ## Senaryo doğrulaması
 - SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.
@@ -70,3 +73,4 @@ Chrome masaüstü, geliştirme sunucusu, şirkette 1 çağrı. Belge yüklemesi 
 
 ## Sıradaki adım
 1. On dakikalık kayıtla NFR-10 turunu ve Safari sayfa ölçümünü tamamlamak. Ölçüm Turn-First `mlx-whisper` turbo ile yapılacak.
+2. Jüri sunumunda uygulamayı Cloudflare tünel adresinden açıp çağrı detayındaki QR ile telefondan oy vermek. Localhost origin’i telefona açılmaz.

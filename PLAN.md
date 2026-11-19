@@ -54,3 +54,9 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] ASR `mlx-whisper` ile kesit bazlıdır. Türkçe dil, `initial_prompt`, `temperature=0.0`, `condition_on_previous_text=True`, `compression_ratio_threshold=2.2` ve `no_speech_threshold=0.6` kullanılır. Aynı konuşmacı `0.85` saniyeye kadar birleşir; kesit en fazla `22` saniyedir. Tamponlu ikinci geçiş yalnızca boş veya `avg_logprob < -0.85` kesitte çalışır. Kelime zaman damgası ve `no_repeat_ngram_size` yoktur. Model `mlx-community/whisper-large-v3-turbo`; tepe RSS 2500 MB’ı aşarsa `mlx-community/whisper-large-v3-turbo-q4`. Aynı çağrıda iki model yüklenmez. Gemini değerlendirmesi `thinking_level=LOW` kullanır.
 - [x] Gemini `explanation` en fazla 15 kelimelik, kanıta dayalı tek Türkçe cümledir. Puan formülü değişmez.
 - [x] Aktif `roleRevision` için denetleyicinin onayladığı `confirmedRoleMap` varsa değerlendirme işçisi rol çıkarımını atlar ve bu rolleri kullanır. Çıkarım yalnızca harita yoksa çalışır (UC-06, SC-04).
+
+## Faz 8: Canlı QR müşteri memnuniyeti
+- [x] Girişsiz public sayfa `/csat/{token}` ve `GET/POST /api/public/csat/{token}`. Token `csatLinks` üzerinden şirketi çözer; `companyId` istemciden okunmaz.
+- [x] Oy ortalaması, son oy ve rubrik–CSAT uyumsuzluk bayrağı çağrı belgesine kısmi yazılır. Eski çağrılarda alan yoksa puan yoktur. Rol düzeltmesi oyu tutar, puan silinince bayrağı kapatır.
+- [x] Tek tünel: Vite `/api` vekili ve göreli API tabanı. QR adresi tarayıcı origin’inden kurulur. CSAT, performans ortalamasına girmez.
+- [x] Ekranda CSAT `4,0 / 5 (2 oy)` biçimindedir. Son yorum çağrı detayında alıntı olarak durur. Yetkili `DELETE /api/calls/{callId}/csat` oyları ve puanı siler; `csatToken` kalır.

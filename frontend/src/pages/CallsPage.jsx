@@ -49,6 +49,25 @@ function formatCallDate(value) {
   return `${match[3]}.${match[2]}.${match[1]}`;
 }
 
+export function csatSummary(call) {
+  if (!call.csatCount || typeof call.csatScore !== "number") {
+    return "Henüz yok";
+  }
+  const votes = call.csatCount === 1 ? "1 oy" : `${call.csatCount} oy`;
+  return `${scoreLabel(call.csatScore)} / 5 (${votes})`;
+}
+
+export function MismatchBadge({ call }) {
+  if (!call.csatMismatchFlag) {
+    return null;
+  }
+  return (
+    <span className="mt-1 flex w-fit rounded-full bg-rose-100 px-2.5 py-1 text-xs font-medium text-rose-950">
+      Rubrik–CSAT Uyumsuzluğu
+    </span>
+  );
+}
+
 function needsStatusPoll(call) {
   return call.processingStatus === "Processing" || call.processingStatus === "Pending";
 }
@@ -168,6 +187,7 @@ export default function CallsPage() {
                 <th className="px-4 py-3 font-medium">Tarih</th>
                 <th className="px-4 py-3 font-medium">Durum</th>
                 <th className="px-4 py-3 font-medium">Puan</th>
+                <th className="px-4 py-3 font-medium">Müşteri CSAT</th>
               </tr>
             </thead>
             <tbody>
@@ -204,6 +224,7 @@ export default function CallsPage() {
                           Manuel Düzenlendi
                         </span>
                       ) : null}
+                      <MismatchBadge call={call} />
                       {call.processingStatus === "Pending" &&
                       call.processingStage === "evaluation" ? (
                         <span className="mt-1 block text-xs text-slate-500">Transkript hazır</span>
@@ -236,6 +257,7 @@ export default function CallsPage() {
                       ) : null}
                     </td>
                     <td className="whitespace-nowrap px-4 py-3 text-slate-700">{scoreWithAi(call)}</td>
+                    <td className="px-4 py-3 text-slate-700">{csatSummary(call)}</td>
                   </tr>
                 );
               })}

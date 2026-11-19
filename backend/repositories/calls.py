@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 from uuid import uuid4
 
 from firebase_admin import firestore
@@ -5,6 +6,7 @@ from firebase_admin import firestore
 from core.firebase import get_firestore
 from repositories.evaluations import evaluation_id_for
 from repositories.representatives import representative_is_active, resolve_representative_name
+from services.csat_rules import csat_view
 
 
 class RepresentativeNameRequired(Exception):
@@ -43,6 +45,16 @@ def call_list_overlay(
         "aiScore": original,
         "finalScore": current,
     }
+
+
+def _csat_updated(value: object) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc).isoformat()
+    return value.isoformat()
 
 
 def _number(value: object) -> float | None:
@@ -232,6 +244,7 @@ def list_call_records(company_id: str) -> list[dict]:
                 "aiScore": overlay["aiScore"],
                 "finalScore": current_score,
                 "isManuallyOverridden": overlay["isManuallyOverridden"],
+                **csat_view(data, updated_at=_csat_updated(data.get("csatUpdatedAt"))),
             }
         )
 

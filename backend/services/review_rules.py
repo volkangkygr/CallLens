@@ -65,6 +65,7 @@ def role_call_update(revision: int, roles: dict[str, str]) -> dict:
         "currentScore": None,
         "originalScore": None,
         "evaluationStatus": None,
+        "csatMismatchFlag": False,
         "errorCategory": None,
         "errorMessage": None,
         "isManuallyOverridden": False,

@@ -5,6 +5,7 @@ from firebase_admin import firestore
 from core.firebase import get_firestore
 from repositories.tasks import TaskWork, write_gate
 from schemas.evaluation import PreparedEvaluation
+from services.csat_rules import mismatch_update
 from services.processing_time import processing_durations
 
 
@@ -129,6 +130,7 @@ def save_completed_evaluation(work: TaskWork, prepared: PreparedEvaluation) -> b
                 "currentScore": prepared.current_score,
                 "originalScore": prepared.original_score,
                 "isManuallyOverridden": False,
+                **mismatch_update(call, prepared.current_score),
                 "lastOverriddenBy": None,
                 "lastOverriddenAt": None,
             },
@@ -174,7 +176,7 @@ def fail_evaluation(
 
     @firestore.transactional
     def _fail(transaction: firestore.Transaction) -> str:
-        gate, _task, _call = _gate(transaction, task_ref, call_ref, work)
+        gate, _task, call = _gate(transaction, task_ref, call_ref, work)
         if gate == "invalidate":
             _mark_invalidated(transaction, task_ref)
             return "invalidated"
@@ -189,6 +191,7 @@ def fail_evaluation(
                 "errorMessage": stored_message,
                 "evaluationStatus": None,
                 "currentScore": None,
+                **mismatch_update(call, None),
             },
         )
         transaction.update(
@@ -214,7 +217,7 @@ def complete_role_review(work: TaskWork, message: str) -> str:
 
     @firestore.transactional
     def _complete(transaction: firestore.Transaction) -> str:
-        gate, _task, _call = _gate(transaction, task_ref, call_ref, work)
+        gate, _task, call = _gate(transaction, task_ref, call_ref, work)
         if gate == "invalidate":
             _mark_invalidated(transaction, task_ref)
             return "invalidated"
@@ -230,6 +233,7 @@ def complete_role_review(work: TaskWork, message: str) -> str:
                 "errorMessage": stored_message,
                 "evaluationStatus": None,
                 "currentScore": None,
+                **mismatch_update(call, None),
             },
         )
         transaction.update(

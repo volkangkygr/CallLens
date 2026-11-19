@@ -19,6 +19,7 @@ import CallsPage from "./pages/CallsPage";
 import PerformancePage from "./pages/PerformancePage";
 import QuestionsPage from "./pages/QuestionsPage";
 import RepresentativesPage from "./pages/RepresentativesPage";
+import PublicCsatPage from "./pages/PublicCsatPage";
 import UploadCallPage from "./pages/UploadCallPage";
 
 function signInMessage(code) {
@@ -40,6 +41,17 @@ function signInMessage(code) {
 }
 
 export default function App() {
+  return (
+    <BrowserRouter>
+      <Routes>
+        <Route path="/csat/:token" element={<PublicCsatPage />} />
+        <Route path="*" element={<ReviewerApp />} />
+      </Routes>
+    </BrowserRouter>
+  );
+}
+
+function ReviewerApp() {
   const [user, setUser] = useState(undefined);
   const [profile, setProfile] = useState(null);
   const [email, setEmail] = useState("");
@@ -99,7 +111,7 @@ export default function App() {
   }
 
   return (
-    <BrowserRouter>
+    <>
       {user && profile ? (
         <Routes>
           <Route
@@ -138,7 +150,7 @@ export default function App() {
           />
         </Routes>
       )}
-    </BrowserRouter>
+    </>
   );
 }
 

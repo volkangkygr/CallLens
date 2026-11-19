@@ -29,7 +29,6 @@ from services.audio_files import (
     relative_audio_path,
     resolve_stored_audio,
 )
-
 MSG_DATE = "Çağrı tarihi gerekli."
 MSG_DATE_INVALID = "Geçerli bir çağrı tarihi girin."
 MSG_REPRESENTATIVE = "Aktif bir temsilci seçin."

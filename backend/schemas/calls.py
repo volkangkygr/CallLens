@@ -20,3 +20,9 @@ class CallResponse(BaseModel):
     aiScore: float | None = None
     finalScore: float | None = None
     isManuallyOverridden: bool = False
+    csatScore: float | None = None
+    csatCount: int = 0
+    csatLastScore: int | None = None
+    csatLastComment: str | None = None
+    csatUpdatedAt: str | None = None
+    csatMismatchFlag: bool = False

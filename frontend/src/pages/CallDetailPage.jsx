@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
-import { callBadge, scoreLabel } from "./CallsPage";
+import { MismatchBadge, callBadge, csatSummary, scoreLabel } from "./CallsPage";
 
 const ANSWER_LABELS = {
   Yes: "Evet",
@@ -86,6 +87,11 @@ export default function CallDetailPage() {
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
+  const [linkToken, setLinkToken] = useState("");
+  const [linkError, setLinkError] = useState("");
+  const [openingLink, setOpeningLink] = useState(false);
+  const [resettingCsat, setResettingCsat] = useState(false);
+  const [qrSvg, setQrSvg] = useState("");
 
   const loadCall = useCallback(async () => {
     const token = await user.getIdToken();
@@ -129,6 +135,39 @@ export default function CallDetailPage() {
     }, 4000);
     return () => clearInterval(timer);
   }, [call, loadCall]);
+
+  const csatToken = linkToken || call?.csatToken || "";
+  const publicOrigin = import.meta.env.VITE_PUBLIC_ORIGIN || window.location.origin;
+  const csatLink = csatToken ? `${String(publicOrigin).replace(/\/$/, "")}/csat/${csatToken}` : "";
+  let localQr = false;
+  try {
+    const host = new URL(publicOrigin).hostname;
+    localQr = host === "localhost" || host === "127.0.0.1";
+  } catch {
+    localQr = false;
+  }
+
+  useEffect(() => {
+    if (!csatLink) {
+      setQrSvg("");
+      return undefined;
+    }
+    let active = true;
+    QRCode.toDataURL(csatLink, { margin: 1, width: 220 })
+      .then((url) => {
+        if (active) {
+          setQrSvg(url);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setLinkError("QR kodu oluşturulamadı.");
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [csatLink]);
 
   useEffect(() => {
     let active = true;
@@ -321,6 +360,34 @@ export default function CallDetailPage() {
     }
   }
 
+  async function resetCsat() {
+    setResettingCsat(true);
+    setPageError("");
+    try {
+      const token = await user.getIdToken();
+      const detail = await apiRequest(`/api/calls/${callId}/csat`, { token, method: "DELETE" });
+      setCall(detail);
+    } catch (error) {
+      setPageError(error.message || "CSAT oyları sıfırlanamadı.");
+    } finally {
+      setResettingCsat(false);
+    }
+  }
+
+  async function openCsatLink() {
+    setOpeningLink(true);
+    setLinkError("");
+    try {
+      const token = await user.getIdToken();
+      const body = await apiRequest(`/api/calls/${callId}/csat-link`, { token, method: "POST" });
+      setLinkToken(body.csatToken || "");
+    } catch (error) {
+      setLinkError(error.message || "QR kodu oluşturulamadı.");
+    } finally {
+      setOpeningLink(false);
+    }
+  }
+
   async function retryCall() {
     setRetrying(true);
     setPageError("");
@@ -379,10 +446,14 @@ export default function CallDetailPage() {
                 Manuel Düzenlendi
               </span>
             ) : null}
+            <MismatchBadge call={call} />
           </div>
           <div className="mt-3 flex flex-wrap gap-4 rounded-md border border-slate-200 bg-white px-3 py-2">
             <p className="text-sm text-slate-800">
               Güncel Puan: {scoreLabel(call.currentScore)}
+            </p>
+            <p className="text-sm text-slate-800">
+              Müşteri CSAT: {csatSummary(call)}
             </p>
             {call.hasEvaluation ? (
               <p className="text-sm text-slate-600">
@@ -430,6 +501,68 @@ export default function CallDetailPage() {
           {pageError}
         </p>
       ) : null}
+
+      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <h2 className="font-medium">Müşteri Değerlendirme QR Kodu</h2>
+          {call.csatCount > 0 ? (
+            <button
+              type="button"
+              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-800 disabled:opacity-60"
+              onClick={resetCsat}
+              disabled={resettingCsat}
+            >
+              {resettingCsat ? "Sıfırlanıyor" : "CSAT Oylarını Sıfırla"}
+            </button>
+          ) : null}
+        </div>
+        {call.csatLastComment ? (
+          <blockquote className="mt-3 border-l-4 border-slate-400 bg-slate-50 px-3 py-2 text-sm text-slate-800">
+            Son Müşteri Yorumu: “{call.csatLastComment}”
+          </blockquote>
+        ) : null}
+        {Array.isArray(call.csatComments)
+          ? call.csatComments
+              .filter((comment) => comment && comment !== call.csatLastComment)
+              .map((comment, index) => (
+                <blockquote
+                  key={`${index}-${comment}`}
+                  className="mt-2 border-l-4 border-slate-200 px-3 py-2 text-sm text-slate-600"
+                >
+                  Müşteri yorumu: “{comment}”
+                </blockquote>
+              ))
+          : null}
+        {csatLink ? (
+          <div className="mt-3 flex flex-wrap items-start gap-4">
+            {qrSvg ? (
+              <img src={qrSvg} alt="Müşteri değerlendirme QR kodu" width={220} height={220} />
+            ) : null}
+            <div className="min-w-0 flex-1">
+              <p className="break-all text-sm text-slate-700">{csatLink}</p>
+              {localQr ? (
+                <p className="mt-2 text-sm text-amber-900">
+                  Bu bağlantı yalnızca bu bilgisayarda açılır. Sunumu tünel adresinden açın.
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="mt-3 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+            onClick={openCsatLink}
+            disabled={openingLink}
+          >
+            {openingLink ? "Hazırlanıyor" : "QR kodunu göster"}
+          </button>
+        )}
+        {linkError ? (
+          <p className="mt-3 text-sm text-red-700" role="alert">
+            {linkError}
+          </p>
+        ) : null}
+      </div>
 
       <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
         <h2 className="font-medium">Ses kaydı</h2>

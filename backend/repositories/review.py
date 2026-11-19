@@ -6,7 +6,9 @@ from firebase_admin import firestore
 from core.firebase import get_firestore
 from repositories.evaluations import evaluation_id_for
 from repositories.tasks import invalidate_open_tasks, list_open_task_ids
+from repositories.csat import delete_csat_link, list_csat_comments
 from services.audio_files import UploadRejected, resolve_stored_audio
+from services.csat_rules import csat_view, mismatch_update
 from services.review_rules import (
     advance_role_revision,
     apply_item_decision,
@@ -71,11 +73,19 @@ def load_call_detail(company_id: str, call_id: str) -> dict | None:
         "isManuallyOverridden": overridden,
         "lastOverriddenBy": call.get("lastOverriddenBy") if isinstance(call.get("lastOverriddenBy"), str) else None,
         "lastOverriddenAt": _iso(call.get("lastOverriddenAt")),
+        **csat_view(
+            call,
+            include_token=True,
+            updated_at=_iso(call.get("csatUpdatedAt"))
+            if not isinstance(call.get("csatUpdatedAt"), str)
+            else _optional_text(call.get("csatUpdatedAt")),
+        ),
         "segments": _load_segments(call_ref),
         "questions": _load_questions(call_ref),
         "items": evaluation["items"],
         "notes": notes,
         "hasEvaluation": evaluation["exists"],
+        "csatComments": list_csat_comments(call_ref),
     }
 
 
@@ -151,6 +161,7 @@ def save_item_decision(
                 "currentScore": score,
                 "evaluationStatus": status,
                 **override_flag_update(True, uid, decided_at),
+                **mismatch_update(call, score),
             },
         )
 
@@ -245,7 +256,12 @@ def revert_evaluation_decisions(
         transaction.update(evaluation_ref, {"currentScore": score, "status": status})
         transaction.update(
             call_ref,
-            {"currentScore": score, "evaluationStatus": status, **flags},
+            {
+                "currentScore": score,
+                "evaluationStatus": status,
+                **flags,
+                **mismatch_update(call, score),
+            },
         )
 
     _revert(transaction)
@@ -363,12 +379,14 @@ def purge_deleting_call(company_id: str, call_id: str) -> None:
     database = get_firestore()
     call_ref = _call_ref(database, company_id, call_id)
     snapshot = call_ref.get()
+    csat_token = None
     if snapshot.exists:
         call = snapshot.to_dict() or {}
         if call.get("companyId") != company_id:
             raise ReviewStoreError("missing")
         if call.get("processingStatus") != "Deleting":
             raise ReviewStoreError("incomplete")
+        csat_token = call.get("csatToken")
         _remove_audio(company_id, call_id, call.get("audioPath"))
     _wipe_call_tree(database, call_ref)
     snapshot = call_ref.get()
@@ -383,6 +401,7 @@ def purge_deleting_call(company_id: str, call_id: str) -> None:
         call_ref.delete()
         if call_ref.get().exists:
             raise ReviewStoreError("incomplete")
+        delete_csat_link(csat_token)
     _wipe_call_tree(database, call_ref)
     if not _tree_empty(call_ref):
         raise ReviewStoreError("incomplete")
@@ -599,6 +618,7 @@ def _wipe_call_tree(database, call_ref) -> None:
     _wipe(database, call_ref.collection("segments"))
     _wipe(database, call_ref.collection("questionSnapshot"))
     _wipe(database, call_ref.collection("notes"))
+    _wipe(database, call_ref.collection("csatVotes"))
     while True:
         evaluations = list(call_ref.collection("evaluations").limit(50).stream())
         if not evaluations:
@@ -620,7 +640,7 @@ def _wipe(database, collection) -> None:
 
 
 def _tree_empty(call_ref) -> bool:
-    names = ("segments", "questionSnapshot", "notes", "evaluations")
+    names = ("segments", "questionSnapshot", "notes", "evaluations", "csatVotes")
     for name in names:
         if next(call_ref.collection(name).limit(1).stream(), None) is not None:
             return False
