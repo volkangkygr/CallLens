@@ -7,12 +7,14 @@
     "dev": "vite",
     "build": "vite build",
     "lint": "oxlint",
-    "test": "node --test src/audioSync.test.js src/callFilter.test.js src/csvExport.test.js src/bulkUpload.test.js",
+    "test": "node --test src/audioSync.test.js src/callFilter.test.js src/csvExport.test.js src/bulkUpload.test.js src/present.test.js",
     "preview": "vite preview"
   },
   "dependencies": {
+    "@fontsource/inter": "^5.3.0",
     "@tailwindcss/vite": "^4.3.5",
     "firebase": "^13.3.0",
+    "lucide-react": "^1.76.0",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

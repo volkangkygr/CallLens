@@ -4,7 +4,7 @@ import time
 from repositories.csat import (
     CsatStoreError,
     issue_csat_token,
-    public_call_id,
+    public_call_brief,
     reset_call_csat,
     submit_csat_vote,
 )
@@ -60,11 +60,11 @@ def reset_csat(company_id: str, call_id: str) -> CallDetailResponse:
 
 
 def read_public_csat(token: str) -> CsatPublicResponse:
-    call_id = public_call_id(token)
-    if call_id is None:
+    brief = public_call_brief(token)
+    if brief is None:
         _log(None, "vote_rejected", "not_found")
         raise CsatRejected(MSG_MISSING, 404)
-    return CsatPublicResponse(callId=call_id)
+    return CsatPublicResponse(callId=brief["callId"], callDate=brief["callDate"])
 
 
 def submit_public_csat(token: str, body: CsatVoteWrite) -> CsatPublicResponse:

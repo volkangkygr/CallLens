@@ -64,7 +64,7 @@ function yesNo(flag) {
 export function callStatusLabel(call) {
   if (call?.processingStatus === "Completed") {
     if (call.evaluationStatus === "Final") {
-      return "Kesin";
+      return "Kesinleşti";
     }
     if (call.evaluationStatus === "Provisional") {
       return "Geçici";

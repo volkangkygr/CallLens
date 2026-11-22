@@ -70,7 +70,7 @@ test("çağrı CSV 11 sütun, bir ondalık puan ve bayrak yazar", () => {
   assert.match(lines[1], /"70,5"/);
   assert.match(lines[1], /"Evet"/);
   assert.match(lines[1], /"4,0"/);
-  assert.match(lines[1], /"Kesin"/);
+  assert.match(lines[1], /"Kesinleşti"/);
   assert.match(lines[1], /"'=Ayşe"/);
   assert.match(lines[2], /"Beklemede"/);
   assert.match(lines[2], /"Hayır"/);

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
+import EmptyState from "../components/EmptyState";
+import Skeleton from "../components/Skeleton";
 
 export default function QuestionsPage() {
   const { user } = useOutletContext();
@@ -87,58 +89,59 @@ export default function QuestionsPage() {
     }
   }
 
+  const ordered = questions
+    .map((question, index) => ({ question, index }))
+    .sort((left, right) => {
+      const knockout = Number(right.question.knockout === true) - Number(left.question.knockout === true);
+      return knockout || left.index - right.index;
+    })
+    .map((entry) => entry.question);
+
   return (
     <section>
-      <h1 className="text-2xl font-semibold">Sorular</h1>
-      <p className="mt-3 max-w-2xl rounded-md border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        Evet yanıtı başarılı davranışı temsil eder. Tüm sorular eşit ağırlıktadır. Zorunlu
-        kriterde Hayır, çağrıyı kritik ihlal olarak işaretler; puan formülü değişmez.
-      </p>
-
-      <div className="mt-4">
-        {draft?.mode === "create" ? (
-          <QuestionForm
-            text={draftText}
-            knockout={draftKnockout}
-            onKnockoutChange={setDraftKnockout}
-            onTextChange={setDraftText}
-            onSubmit={saveDraft}
-            onCancel={cancelDraft}
-            saving={saving}
-            error={formError}
-          />
-        ) : null}
+      <div className="flex items-center justify-between gap-4">
+        <h1>Sorular</h1>
         {draft ? null : (
-          <button
-            type="button"
-            onClick={openCreate}
-            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white"
-          >
+          <button type="button" onClick={openCreate} className="btn-primary">
             Yeni soru
           </button>
         )}
       </div>
+      <p className="mt-2 max-w-2xl text-sm text-muted">
+        Evet başarılı davranıştır. Ağırlıklar eşittir. Zorunlu Hayır, kritik ihlal işaretler; puan formülü değişmez.
+      </p>
+
+      {draft?.mode === "create" ? (
+        <QuestionForm
+          text={draftText}
+          knockout={draftKnockout}
+          onKnockoutChange={setDraftKnockout}
+          onTextChange={setDraftText}
+          onSubmit={saveDraft}
+          onCancel={cancelDraft}
+          saving={saving}
+          error={formError}
+        />
+      ) : null}
 
       {pageError ? (
-        <p className="mt-4 text-sm text-red-700" role="alert">
+        <p className="mt-4 text-sm text-danger" role="alert">
           {pageError}
         </p>
       ) : null}
 
-      {loading ? <p className="mt-6 text-slate-600">Yükleniyor</p> : null}
+      {loading ? <Skeleton lines={3} /> : null}
 
-      {!loading && questions.length === 0 ? (
-        <p className="mt-6 text-slate-600">Henüz soru yok.</p>
-      ) : null}
+      {!loading && questions.length === 0 ? <EmptyState variant="questions" title="Henüz soru yok." /> : null}
 
       <ul className="mt-4 space-y-3">
-        {questions.map((question) => {
+        {ordered.map((question) => {
           const editing = draft?.mode === "edit" && draft.questionId === question.questionId;
           return (
-            <li key={question.questionId} className="rounded-lg bg-white p-4 shadow-sm">
-              <p className="text-sm font-medium text-slate-500">
-                {question.questionId} / v{question.currentVersion}
-              </p>
+            <li
+              key={question.questionId}
+              className={`panel p-4 ${question.knockout ? "border-l-2 border-l-danger" : ""}`}
+            >
               {editing ? (
                 <QuestionForm
                   text={draftText}
@@ -151,19 +154,18 @@ export default function QuestionsPage() {
                   error={formError}
                 />
               ) : (
-                <div className="mt-2 flex items-start justify-between gap-4">
+                <div className="flex items-start justify-between gap-4">
                   <div>
-                    <p className="text-slate-900">{question.text}</p>
-                    {question.knockout ? (
-                      <span className="mt-2 inline-flex rounded-full bg-red-100 px-2.5 py-1 text-xs font-medium text-red-900">
-                        Zorunlu kriter
-                      </span>
-                    ) : null}
+                    <p className="text-ink">{question.text}</p>
+                    <p className="mt-2 text-xs text-muted">
+                      {question.questionId} / v{question.currentVersion}
+                      {question.knockout ? <span className="ml-2 text-danger">Zorunlu</span> : null}
+                    </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => openEdit(question)}
-                    className="shrink-0 rounded-md border border-slate-300 px-3 py-1.5 text-sm"
+                    className="shrink-0 rounded-xl border border-line px-3 py-1.5 text-sm"
                   >
                     Düzenle
                   </button>
@@ -177,19 +179,10 @@ export default function QuestionsPage() {
   );
 }
 
-function QuestionForm({
-  text,
-  knockout,
-  onKnockoutChange,
-  onTextChange,
-  onSubmit,
-  onCancel,
-  saving,
-  error,
-}) {
+function QuestionForm({ text, knockout, onKnockoutChange, onTextChange, onSubmit, onCancel, saving, error }) {
   return (
-    <form onSubmit={onSubmit} className="mt-3">
-      <label className="block text-sm font-medium text-slate-800" htmlFor="question-text">
+    <form onSubmit={onSubmit} className="panel mt-4 max-w-2xl p-4">
+      <label className="block text-sm font-medium" htmlFor="question-text">
         Soru metni
       </label>
       <textarea
@@ -197,9 +190,9 @@ function QuestionForm({
         value={text}
         onChange={(event) => onTextChange(event.target.value)}
         rows={3}
-        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+        className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-ink"
       />
-      <label className="mt-3 flex items-start gap-2 text-sm text-slate-800" htmlFor="question-knockout">
+      <label className="mt-3 flex items-start gap-2 text-sm" htmlFor="question-knockout">
         <input
           id="question-knockout"
           type="checkbox"
@@ -210,23 +203,19 @@ function QuestionForm({
         <span>Zorunlu kriter / ihlalde kritik çağrı</span>
       </label>
       {error ? (
-        <p className="mt-2 text-sm text-red-700" role="alert">
+        <p className="mt-2 text-sm text-danger" role="alert">
           {error}
         </p>
       ) : null}
       <div className="mt-3 flex gap-2">
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
-        >
+        <button type="submit" disabled={saving} className="btn-primary disabled:opacity-60">
           Kaydet
         </button>
         <button
           type="button"
           onClick={onCancel}
           disabled={saving}
-          className="rounded-md border border-slate-300 px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
+          className="rounded-xl border border-line px-4 py-2 text-sm disabled:opacity-60"
         >
           İptal
         </button>

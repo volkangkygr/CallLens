@@ -105,3 +105,10 @@ Sıra `docs/RAD.md` kullanım senaryolarını ve `docs/SDD.md` alt sistemlerini 
 - [x] Çağrı listesindeki yüklü dizi, ek okuma olmadan öncelik sırasına girer: kritik ihlal, eskalasyon, CSAT–rubrik çelişkisi, geçici değerlendirme, rol incelemesi, başarısız işlem. Şerit en acil beş çağrıyı açar. `summary=true` yoklaması süzgeci silmez.
 - [x] `GET /api/performance` isteğe bağlı `from` ve `to` alır. Aralık, BR-06 uygunluğundan sonra rubrik, ölçüt, CSAT, kalibrasyon ve işlem süresi hesabını daraltır. Uygun çağrı yoksa ortalama `null` kalır. `companyId` sorguda yoktur.
 - [x] Çağrı detayı yazdırma görünümü gezinmeyi, ses denetimlerini ve form düğmelerini gizler. Puanlar backend metnidir. Tam transkript varsayılan olarak kapalıdır.
+
+## Faz 18: Warm Sand Glass arayüz yenilemesi (v2.0.0)
+- [x] Cam tema, açık/koyu mod, Inter yazı tipi ve ortak kabuk. Komut paleti `catalog` üzerinden sayfa ve kayıt gezintisi sağlar; `companyId` istemciden gönderilmez.
+- [x] Gösterim katmanı (`present.js`) puan, CSAT ve etiket metnini biçimlendirir. Rubrik puanı arayüzde yeniden hesaplanmaz.
+- [x] Çağrı listesi ızgara hizası, tarih/puan/CSAT/gap sıralaması ve genişletilmiş süzgeç özetleri. Liste ve detay yoklama aralıkları değişmez.
+- [x] Girişsiz `GET /api/public/csat/{token}` yanıtına opsiyonel `callDate` eklenir; yalnızca geçerli `YYYY-MM-DD` döner. Public CSAT sayfası tarihi gösterir.
+- [x] `node --test` ve `npm run build` doğrulanır; ek Gemini çağrısı ve ek model yoktur. `BR-02`, `BR-03` ve `BR-06` formülleri değişmez.

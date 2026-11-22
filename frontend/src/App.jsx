@@ -104,7 +104,7 @@ function ReviewerApp() {
 
   if (user === undefined) {
     return (
-      <main className="grid min-h-screen place-items-center bg-slate-100 text-slate-700">
+      <main className="grid min-h-screen place-items-center text-muted">
         <p>Yükleniyor</p>
       </main>
     );
@@ -173,16 +173,11 @@ function LoginForm({
   }
 
   return (
-    <main className="grid min-h-screen place-items-center bg-slate-100 px-4">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md rounded-lg bg-white p-8 shadow-sm"
-      >
-        <h1 className="text-2xl font-semibold text-slate-900">CallLens</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Şirket değerlendirici hesabınızla giriş yapın.
-        </p>
-        <label className="mt-6 block text-sm font-medium text-slate-800" htmlFor="email">
+    <main className="grid min-h-screen place-items-center px-4">
+      <form onSubmit={handleSubmit} className="glass glass-card w-full max-w-md rounded-3xl p-8">
+        <h1>CallLens</h1>
+        <p className="mt-2 text-sm text-muted">Şirket değerlendirici hesabınızla giriş yapın.</p>
+        <label className="mt-6 block text-sm font-medium text-ink" htmlFor="email">
           E-posta
         </label>
         <input
@@ -191,9 +186,9 @@ function LoginForm({
           autoComplete="username"
           value={email}
           onChange={(event) => onEmailChange(event.target.value)}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+          className="field mt-1"
         />
-        <label className="mt-4 block text-sm font-medium text-slate-800" htmlFor="password">
+        <label className="mt-4 block text-sm font-medium text-ink" htmlFor="password">
           Parola
         </label>
         <input
@@ -202,17 +197,17 @@ function LoginForm({
           autoComplete="current-password"
           value={password}
           onChange={(event) => onPasswordChange(event.target.value)}
-          className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+          className="field mt-1"
         />
         {error ? (
-          <p className="mt-4 text-sm text-red-700" role="alert">
+          <p className="mt-4 text-sm text-danger" role="alert">
             {error}
           </p>
         ) : null}
         <button
           type="submit"
           disabled={submitting}
-          className="mt-6 w-full rounded-md bg-slate-900 px-4 py-2 text-white disabled:opacity-60"
+          className="btn-primary mt-6 w-full"
         >
           Giriş Yap
         </button>

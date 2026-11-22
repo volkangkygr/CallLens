@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { MAX_AUDIO_BYTES, partitionLocalFiles } from "./bulkUpload.js";
+import { MAX_AUDIO_BYTES, partitionLocalFiles, suggestRepresentativeId } from "./bulkUpload.js";
 
 test("toplu yükleme biçim ve boyut sınırını dosya dosya ayırır", () => {
   const result = partitionLocalFiles([
@@ -34,4 +34,26 @@ test("geçerli dosyaların sırası korunur", () => {
     ["b.mp3", "a.wav"],
   );
   assert.equal(result.rejected.length, 0);
+});
+
+test("dosya adı kayıtlı temsilci adını kelime sınırında önerir", () => {
+  const representatives = [
+    { representativeId: "R-ALI", fullName: "Ali" },
+    { representativeId: "R-KAYA", fullName: "Ali Kaya" },
+    { representativeId: "R-AYSE", fullName: "Ayşe" },
+  ];
+  assert.equal(
+    suggestRepresentativeId([{ name: "Ali Kaya_gorusme.mp3" }], representatives),
+    "R-KAYA",
+  );
+  assert.equal(suggestRepresentativeId([{ name: "Ali_cagri.wav" }], representatives), "R-ALI");
+  assert.equal(suggestRepresentativeId([{ name: "kalite.mp3" }], representatives), "");
+  assert.equal(
+    suggestRepresentativeId(
+      [{ name: "Ayşe-1.mp3" }, { name: "Ayşe-2.wav" }, { name: "Ali_not.mp3" }],
+      representatives,
+    ),
+    "R-AYSE",
+  );
+  assert.equal(suggestRepresentativeId([], representatives), "");
 });

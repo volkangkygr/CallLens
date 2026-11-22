@@ -1,115 +1,63 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useLocation, useOutletContext } from "react-router-dom";
+import { useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { ChevronRight, MoreHorizontal, SlidersHorizontal } from "lucide-react";
 import { apiRequest } from "../api";
-import { EMPTY_FILTERS, filterCalls, prioritizeCalls, representativeOptions } from "../callFilter";
+import { publishCatalog } from "../catalog";
+import { EMPTY_FILTERS, filterCalls, prioritizeCalls, representativeOptions, sortCalls, summarizeCalls } from "../callFilter";
 import { callsToCsv, downloadCsv } from "../csvExport";
+import CsatMeter from "../components/CsatMeter";
+import EmptyState from "../components/EmptyState";
+import ScoreMeter from "../components/ScoreMeter";
+import { AttentionCell, ManualDot } from "../components/Signals";
+import Skeleton from "../components/Skeleton";
+import { filtersActive, formatCallDate, scoreWithAi } from "../present";
 
-const STATUS_BADGES = {
-  Pending: { label: "Beklemede", className: "bg-slate-200 text-slate-800" },
-  Processing: { label: "İşleniyor", className: "bg-sky-100 text-sky-900" },
-  "Role Review": { label: "Rol İncelemesi", className: "bg-amber-100 text-amber-950" },
-  Failed: { label: "Başarısız", className: "bg-red-100 text-red-800" },
-  Deleting: { label: "Siliniyor", className: "bg-orange-100 text-orange-950" },
-};
+const STATUS_CHIPS = [
+  ["all", "Tümü"],
+  ["final", "Kesinleşti"],
+  ["queue", "Beklemede / İşleniyor"],
+  ["roleReview", "Rol İncelemesi"],
+  ["failed", "Başarısız"],
+  ["mismatch", "Uyumsuz"],
+  ["knockout", "Kritik İhlal"],
+  ["escalation", "Eskalasyon"],
+];
 
-export function callBadge(call) {
-  if (call.processingStatus === "Completed") {
-    if (call.evaluationStatus === "Final") {
-      return { label: "Kesin", className: "bg-emerald-100 text-emerald-900" };
-    }
-    if (call.evaluationStatus === "Provisional") {
-      return { label: "Geçici", className: "bg-yellow-100 text-yellow-950" };
-    }
-    return null;
-  }
-  return STATUS_BADGES[call.processingStatus] ?? null;
-}
-
-export function sameIdentity(name, id) {
-  const label = typeof name === "string" ? name.trim() : "";
-  const key = typeof id === "string" ? id.trim() : "";
-  return label !== "" && label === key;
-}
-
-export function scoreLabel(score) {
-  if (typeof score !== "number" || Number.isNaN(score)) {
-    return "Henüz yok";
-  }
-  return score.toLocaleString("tr-TR", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
-}
-
-export function scoreWithAi(call) {
-  const current = scoreLabel(call.currentScore);
-  if (!call.isManuallyOverridden || typeof call.originalScore !== "number") {
-    return current;
-  }
-  return `${current} (AI: ${scoreLabel(call.originalScore)})`;
-}
-
-function formatCallDate(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) {
-    return value;
-  }
-  return `${match[3]}.${match[2]}.${match[1]}`;
-}
-
-export function csatSummary(call) {
-  if (!call.csatCount || typeof call.csatScore !== "number") {
-    return "Henüz yok";
-  }
-  const votes = call.csatCount === 1 ? "1 oy" : `${call.csatCount} oy`;
-  return `${scoreLabel(call.csatScore)} / 5 (${votes})`;
-}
-
-export function MismatchBadge({ call }) {
-  if (!call.csatMismatchFlag) {
-    return null;
-  }
-  return (
-    <span className="mt-1 flex w-fit rounded-full bg-rose-100 px-2.5 py-1 text-xs font-medium text-rose-950">
-      Rubrik–CSAT Uyumsuzluğu
-    </span>
-  );
-}
-
-const SENTIMENT_BADGES = {
-  positive: { label: "Olumlu", className: "bg-emerald-100 text-emerald-900" },
-  neutral: { label: "Nötr", className: "bg-slate-200 text-slate-800" },
-  negative: { label: "Gergin", className: "bg-amber-100 text-amber-950" },
-  angry: { label: "Öfkeli", className: "bg-red-100 text-red-800" },
-};
-
-export function SignalBadges({ call }) {
-  const sentiment = SENTIMENT_BADGES[call?.sentiment];
-  if (!call?.knockoutFailed && !sentiment && !call?.escalationRisk) {
-    return null;
-  }
-  return (
-    <span className="mt-1 flex flex-col items-start gap-1">
-      {call?.knockoutFailed ? (
-        <span className="flex w-fit rounded-full bg-red-200 px-2.5 py-1 text-xs font-semibold text-red-950">
-          Kritik İhlal
-        </span>
-      ) : null}
-      {sentiment ? (
-        <span className={`flex w-fit rounded-full px-2.5 py-1 text-xs font-medium ${sentiment.className}`}>
-          {sentiment.label}
-        </span>
-      ) : null}
-      {call?.escalationRisk ? (
-        <span className="flex w-fit rounded-full bg-orange-200 px-2.5 py-1 text-xs font-semibold text-orange-950">
-          Eskalasyon Riski
-        </span>
-      ) : null}
-    </span>
-  );
-}
-
+const STATUS_KEYS = new Set([...STATUS_CHIPS.map(([value]) => value), "review", "completed"]);
 const POLL_MS = 15000;
+const TABLE_COLUMNS = "grid-cols-[minmax(9.5rem,1.55fr)_5.25rem_4.25rem_4.5rem_minmax(8.5rem,1.35fr)_5.5rem]";
+const TABLE_CELL = "flex min-w-0 items-center";
+
+function filtersFromParams(params) {
+  const status = params.get("status") || "all";
+  return {
+    query: params.get("q") ?? "",
+    status: STATUS_KEYS.has(status) ? status : "all",
+    representativeId: params.get("representativeId") ?? "",
+    dateFrom: params.get("from") ?? "",
+    dateTo: params.get("to") ?? "",
+  };
+}
+
+function paramsFromFilters(filters) {
+  const search = new URLSearchParams();
+  if (filters.query) {
+    search.set("q", filters.query);
+  }
+  if (filters.status && filters.status !== "all") {
+    search.set("status", filters.status);
+  }
+  if (filters.representativeId) {
+    search.set("representativeId", filters.representativeId);
+  }
+  if (filters.dateFrom) {
+    search.set("from", filters.dateFrom);
+  }
+  if (filters.dateTo) {
+    search.set("to", filters.dateTo);
+  }
+  return search;
+}
 
 function mergeSummaryCalls(previous, incoming, summary) {
   if (!summary) {
@@ -132,26 +80,57 @@ function mergeSummaryCalls(previous, incoming, summary) {
 export default function CallsPage() {
   const { user } = useOutletContext();
   const location = useLocation();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const filters = useMemo(() => filtersFromParams(params), [params]);
   const [calls, setCalls] = useState([]);
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [retryingId, setRetryingId] = useState("");
   const [deletingId, setDeletingId] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const [filters, setFilters] = useState(EMPTY_FILTERS);
+  const [sort, setSort] = useState({ key: "", direction: "asc" });
+  const [advanced, setAdvanced] = useState(() => Boolean(params.get("from") || params.get("to")));
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [expandedId, setExpandedId] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
   const filteredCalls = useMemo(() => filterCalls(calls, filters), [calls, filters]);
+  const visibleCalls = useMemo(() => sortCalls(filteredCalls, sort), [filteredCalls, sort]);
+  const summary = useMemo(() => summarizeCalls(calls), [calls]);
   const representatives = useMemo(() => representativeOptions(calls), [calls]);
-  const priorityCalls = useMemo(() => prioritizeCalls(calls), [calls]);
+  const priorityQueue = useMemo(() => prioritizeCalls(calls, Math.max(calls.length, 1)), [calls]);
+  const activeFilters = filtersActive(filters);
+  const listed = useMemo(
+    () => calls.filter((call) => call.processingStatus !== "Deleting"),
+    [calls],
+  );
+  const counts = useMemo(() => {
+    const count = (status) => filterCalls(listed, { status }).length;
+    return {
+      all: listed.length,
+      final: count("final"),
+      queue: count("queue"),
+      roleReview: count("roleReview"),
+      failed: count("failed"),
+      mismatch: count("mismatch"),
+      knockout: count("knockout"),
+      escalation: count("escalation"),
+    };
+  }, [listed]);
 
-  const loadCalls = useCallback(async ({ summary = false, keepError = false } = {}) => {
+  const loadCalls = useCallback(async ({ summary: summaryOnly = false, keepError = false } = {}) => {
     const token = await user.getIdToken();
-    const path = summary ? "/api/calls?summary=true" : "/api/calls";
+    const path = summaryOnly ? "/api/calls?summary=true" : "/api/calls";
     const items = await apiRequest(path, { token });
     if (!keepError) {
       setPageError("");
     }
-    setCalls((current) => mergeSummaryCalls(current, items, summary));
+    setCalls((current) => mergeSummaryCalls(current, items, summaryOnly));
   }, [user]);
+
+  useEffect(() => {
+    publishCatalog({ calls });
+  }, [calls]);
 
   useEffect(() => {
     let active = true;
@@ -174,7 +153,7 @@ export default function CallsPage() {
     return () => {
       active = false;
     };
-  }, [loadCalls]);
+  }, [loadCalls, location.state]);
 
   useEffect(() => {
     let active = true;
@@ -202,16 +181,37 @@ export default function CallsPage() {
     };
   }, [loadCalls]);
 
+  useEffect(() => {
+    setSelectedIndex(0);
+  }, [filters.query, filters.status, filters.representativeId, filters.dateFrom, filters.dateTo, sort.key, sort.direction]);
+
   function updateFilter(key, value) {
-    setFilters((current) => ({ ...current, [key]: value }));
+    const next = { ...filters, [key]: value };
+    setParams(paramsFromFilters(next), { replace: true });
   }
 
   function clearFilters() {
-    setFilters(EMPTY_FILTERS);
+    setParams(paramsFromFilters(EMPTY_FILTERS), { replace: true });
   }
 
   function exportCalls() {
-    downloadCsv("cagrilar.csv", callsToCsv(filteredCalls));
+    downloadCsv("cagrilar.csv", callsToCsv(visibleCalls));
+  }
+
+  function toggleSort(key) {
+    setSort((current) => {
+      if (current.key !== key) {
+        return { key, direction: key === "gap" ? "desc" : "asc" };
+      }
+      return { key, direction: current.direction === "asc" ? "desc" : "asc" };
+    });
+  }
+
+  function sortMark(key) {
+    if (sort.key !== key) {
+      return "";
+    }
+    return sort.direction === "asc" ? " ↑" : " ↓";
   }
 
   async function refreshCalls() {
@@ -253,101 +253,196 @@ export default function CallsPage() {
     }
   }
 
+  function openCall(call, queue = visibleCalls) {
+    if (!call || call.processingStatus === "Deleting") {
+      return;
+    }
+    navigate(`/calls/${call.callId}`, {
+      state: { queueIds: queue.map((item) => item.callId) },
+    });
+  }
+
+  function reviewInOrder() {
+    if (priorityQueue.length === 0) {
+      return;
+    }
+    openCall(priorityQueue[0].call, priorityQueue.map((item) => item.call));
+  }
+
+  useEffect(() => {
+    function onKey(event) {
+      if (document.querySelector("[role='dialog']")) {
+        return;
+      }
+      const tag = event.target?.tagName;
+      const typing = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable;
+      if (event.key === "/" && !typing && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        event.preventDefault();
+        document.getElementById("call-query")?.focus();
+        return;
+      }
+      if (typing || event.metaKey || event.ctrlKey || event.altKey || visibleCalls.length === 0) {
+        return;
+      }
+      if (event.target?.closest("button, a")) {
+        return;
+      }
+      if (event.key === "j" || event.key === "k") {
+        event.preventDefault();
+        setSelectedIndex((current) => {
+          const index = Math.min(current, visibleCalls.length - 1);
+          const next = event.key === "j" ? index + 1 : index - 1;
+          return Math.max(0, Math.min(visibleCalls.length - 1, next));
+        });
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        const index = Math.min(selectedIndex, visibleCalls.length - 1);
+        openCall(visibleCalls[index]);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [visibleCalls, selectedIndex]);
+
+  useEffect(() => {
+    const row = document.querySelector(`[data-call-index="${selectedIndex}"]`);
+    row?.scrollIntoView({ block: "nearest" });
+  }, [selectedIndex]);
+
+  const summaryCards = [
+    ["all", "Toplam Kayıt", summary.total, ""],
+    ["final", "Kesinleşti", summary.finalCount, ""],
+    ["knockout", "Kritik İhlal", summary.knockoutCount, ""],
+    ["review", "İnceleme Bekleyen", summary.reviewCount, "Rol incelemesi, geçici inceleme ve başarısız işlem"],
+  ];
+
+  const summaryLine = loading
+    ? "Kayıtlar yükleniyor"
+    : calls.length === 0
+      ? "Yüklenen çağrı burada listelenir."
+      : `${summary.total} kayıt · ${summary.finalCount} kesinleşti · ${summary.knockoutCount} kritik ihlal`;
+
   return (
     <section>
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Çağrılar</h1>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={refreshCalls}
-            disabled={refreshing}
-            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
-          >
-            Yenile
-          </button>
-          <Link
-            to="/calls/upload"
-            className="rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white"
-          >
-            Çağrı Yükle
-          </Link>
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1>Çağrılar</h1>
+          <p className="mt-1 text-sm text-muted">{summaryLine}</p>
         </div>
       </div>
 
       {pageError ? (
-        <p className="mt-4 text-sm text-red-700" role="alert">
+        <p className="mt-4 text-sm text-danger" role="alert">
           {pageError}
         </p>
       ) : null}
 
-      {!loading && priorityCalls.length > 0 ? (
-        <section className="mt-6" aria-label="Öncelikli İnceleme Sırası">
-          <h2 className="text-sm font-semibold text-slate-800">Öncelikli İnceleme Sırası</h2>
-          <ol className="mt-2 flex flex-wrap gap-2">
-            {priorityCalls.map((item) => (
-              <li key={item.call.callId}>
-                <Link
-                  to={`/calls/${item.call.callId}`}
-                  className="flex min-w-44 flex-col rounded-md border border-slate-200 bg-white px-3 py-2 text-sm shadow-sm hover:border-slate-400"
+      {loading ? <Skeleton /> : null}
+
+      {!loading && !pageError && calls.length === 0 ? <EmptyState variant="calls" title="Henüz çağrı yok." /> : null}
+
+      {!loading && calls.length > 0 ? (
+        <div className="mt-4 flex items-stretch gap-2">
+          <div className="grid flex-1 grid-cols-2 gap-2 lg:grid-cols-4">
+            {summaryCards.map(([status, label, value, hint]) => {
+              const active = filters.status === status;
+              const alert = status === "knockout" && value > 0;
+              return (
+                <button
+                  key={status}
+                  type="button"
+                  title={hint || undefined}
+                  aria-pressed={active}
+                  onClick={() => updateFilter("status", status)}
+                  className={`glass rounded-xl border px-3 py-2 text-left ${
+                    alert ? "border-danger" : "border-transparent"
+                  } ${active ? "bg-raised" : ""}`}
                 >
-                  <span className="font-medium text-slate-900">{item.call.callId}</span>
-                  <span className="text-xs font-medium text-slate-700">{item.reason}</span>
-                  <span className="text-xs text-slate-500">
-                    {item.call.representativeName || item.call.representativeId || "Temsilci yok"}
-                    {item.call.callDate ? ` · ${formatCallDate(item.call.callDate)}` : ""}
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ol>
-        </section>
-      ) : null}
-
-      {loading ? <p className="mt-6 text-slate-600">Yükleniyor</p> : null}
-
-      {!loading && !pageError && calls.length === 0 ? (
-        <p className="mt-6 text-slate-600">Henüz çağrı yok.</p>
+                  <p className={`text-xs ${alert ? "text-danger" : "text-muted"}`}>{label}</p>
+                  <p className={`text-xl font-semibold tabular-nums ${alert ? "text-danger" : "text-ink"}`}>{value}</p>
+                </button>
+              );
+            })}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className="btn-primary h-10 shrink-0"
+              onClick={reviewInOrder}
+              disabled={priorityQueue.length === 0}
+            >
+              Sırayla incele ({priorityQueue.length})
+            </button>
+            <div className="relative">
+              <button
+                type="button"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                aria-label="Diğer işlemler"
+                onClick={() => setMenuOpen((open) => !open)}
+                className="grid size-10 place-items-center rounded-full border border-line text-ink"
+              >
+                <MoreHorizontal size={16} aria-hidden="true" />
+              </button>
+              {menuOpen ? (
+                <div role="menu" className="panel absolute right-0 z-10 mt-2 min-w-40 rounded-xl p-1">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      refreshCalls();
+                    }}
+                    disabled={refreshing}
+                    className="block w-full rounded-xl px-3 py-2 text-left text-sm disabled:opacity-60"
+                  >
+                    Yenile
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      exportCalls();
+                    }}
+                    disabled={filteredCalls.length === 0}
+                    className="block w-full rounded-xl px-3 py-2 text-left text-sm disabled:opacity-60"
+                  >
+                    CSV indir
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
       ) : null}
 
       {!loading && calls.length > 0 ? (
-        <div className="mt-6 flex flex-wrap items-end gap-3">
-          <label className="flex min-w-56 flex-1 flex-col text-sm font-medium text-slate-800">
-            Ara
+        <div className="glass mt-4 flex flex-col gap-3 rounded-3xl px-3 py-3">
+          <div className="flex items-center gap-2">
+            <label className="sr-only" htmlFor="call-query">
+              Ara
+            </label>
             <input
               id="call-query"
               type="search"
               value={filters.query}
               onChange={(event) => updateFilter("query", event.target.value)}
               placeholder="Çağrı veya temsilci"
-              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+              className="field h-10 min-w-0 flex-1 text-sm"
+              style={{ width: "auto" }}
             />
-          </label>
-          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-status">
-            Durum
-            <select
-              id="call-status"
-              value={filters.status}
-              onChange={(event) => updateFilter("status", event.target.value)}
-              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
-            >
-              <option value="all">Tümü</option>
-              <option value="completed">Tamamlandı</option>
-              <option value="queue">Beklemede / İşleniyor</option>
-              <option value="roleReview">Rol İncelemesi</option>
-              <option value="failed">Başarısız</option>
-              <option value="mismatch">Rubrik–CSAT Uyumsuzluğu</option>
-              <option value="knockout">Kritik İhlal</option>
-              <option value="escalation">Eskalasyon Riski</option>
-            </select>
-          </label>
-          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-representative">
-            Temsilci
+            <label className="sr-only" htmlFor="call-representative">
+              Temsilci
+            </label>
             <select
               id="call-representative"
               value={filters.representativeId}
               onChange={(event) => updateFilter("representativeId", event.target.value)}
-              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
+              className="field h-10 shrink-0 text-sm"
+              style={{ width: "14rem" }}
             >
               <option value="">Tüm temsilciler</option>
               {representatives.map((item) => (
@@ -356,147 +451,218 @@ export default function CallsPage() {
                 </option>
               ))}
             </select>
-          </label>
-          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-date-from">
-            Başlangıç
-            <input
-              id="call-date-from"
-              type="date"
-              value={filters.dateFrom}
-              onChange={(event) => updateFilter("dateFrom", event.target.value)}
-              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
-            />
-          </label>
-          <label className="flex flex-col text-sm font-medium text-slate-800" htmlFor="call-date-to">
-            Bitiş
-            <input
-              id="call-date-to"
-              type="date"
-              value={filters.dateTo}
-              onChange={(event) => updateFilter("dateTo", event.target.value)}
-              className="mt-1 rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-normal"
-            />
-          </label>
-          <button
-            type="button"
-            onClick={clearFilters}
-            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800"
-          >
-            Filtreleri Temizle
-          </button>
-          <button
-            type="button"
-            onClick={exportCalls}
-            disabled={filteredCalls.length === 0}
-            className="rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 disabled:opacity-60"
-          >
-            CSV indir
-          </button>
+            <button
+              type="button"
+              aria-expanded={advanced}
+              aria-label="Süz"
+              onClick={() => setAdvanced((open) => !open)}
+              className="grid size-10 shrink-0 place-items-center rounded-full border border-line text-ink"
+            >
+              <SlidersHorizontal size={16} aria-hidden="true" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {STATUS_CHIPS.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={filters.status === value}
+                onClick={() => updateFilter("status", value)}
+                className={`chip ${filters.status === value ? "is-on" : ""}`}
+              >
+                {label} ({counts[value] ?? 0})
+              </button>
+            ))}
+            {activeFilters ? (
+              <button type="button" onClick={clearFilters} className="text-xs font-medium text-ink underline">
+                Filtreleri Temizle
+              </button>
+            ) : null}
+          </div>
+          {advanced ? (
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="flex flex-col text-xs text-muted" htmlFor="call-date-from">
+                Başlangıç
+                <input
+                  id="call-date-from"
+                  type="date"
+                  value={filters.dateFrom}
+                  onChange={(event) => updateFilter("dateFrom", event.target.value)}
+                  className="mt-1 h-10 rounded-xl border border-line bg-canvas px-3 text-sm text-ink"
+                />
+              </label>
+              <label className="flex flex-col text-xs text-muted" htmlFor="call-date-to">
+                Bitiş
+                <input
+                  id="call-date-to"
+                  type="date"
+                  value={filters.dateTo}
+                  onChange={(event) => updateFilter("dateTo", event.target.value)}
+                  className="mt-1 h-10 rounded-xl border border-line bg-canvas px-3 text-sm text-ink"
+                />
+              </label>
+            </div>
+          ) : null}
         </div>
       ) : null}
 
-      {!loading && calls.length > 0 && filteredCalls.length === 0 ? (
+      {!loading && calls.length > 0 && visibleCalls.length === 0 ? (
         <div className="mt-6">
-          <p className="text-slate-600">Bu süzgece uyan çağrı yok.</p>
-          <button
-            type="button"
-            onClick={clearFilters}
-            className="mt-3 rounded-md border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800"
-          >
+          <EmptyState title="Bu süzgece uyan çağrı yok." />
+          <button type="button" onClick={clearFilters} className="mx-auto mt-3 block text-sm font-medium text-ink underline">
             Filtreleri Temizle
           </button>
         </div>
       ) : null}
 
-      {!loading && filteredCalls.length > 0 ? (
-        <div className="mt-6 overflow-x-auto rounded-lg bg-white shadow-sm">
-          <table className="min-w-full text-left text-sm">
-            <thead className="border-b border-slate-200 text-slate-500">
-              <tr>
-                <th className="px-4 py-3 font-medium">Çağrı</th>
-                <th className="px-4 py-3 font-medium">Temsilci</th>
-                <th className="px-4 py-3 font-medium">Tarih</th>
-                <th className="px-4 py-3 font-medium">Durum</th>
-                <th className="px-4 py-3 font-medium">Puan</th>
-                <th className="px-4 py-3 font-medium">Müşteri CSAT</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filteredCalls.map((call) => {
-                const badge = callBadge(call);
-                return (
-                  <tr key={call.callId} className="border-b border-slate-100 last:border-0">
-                    <td className="whitespace-nowrap px-4 py-3 font-medium text-slate-900">
-                      {call.processingStatus === "Deleting" ? (
-                        call.callId
-                      ) : (
-                        <Link className="underline" to={`/calls/${call.callId}`}>
-                          {call.callId}
-                        </Link>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-800">
-                      {call.representativeName}
-                      {sameIdentity(call.representativeName, call.representativeId) ? null : (
-                        <span className="mt-0.5 block text-xs text-slate-500">
-                          {call.representativeId}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3 text-slate-700">{formatCallDate(call.callDate)}</td>
-                    <td className="px-4 py-3">
-                      {badge ? (
-                        <span
-                          className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${badge.className}`}
-                        >
-                          {badge.label}
-                        </span>
-                      ) : null}
-                      {call.isManuallyOverridden ? (
-                        <span className="mt-1 flex w-fit rounded-full bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-950">
-                          Manuel Düzenlendi
-                        </span>
-                      ) : null}
-                      <MismatchBadge call={call} />
-                      <SignalBadges call={call} />
-                      {call.processingStatus === "Pending" &&
-                      call.processingStage === "evaluation" ? (
-                        <span className="mt-1 block text-xs text-slate-500">Transkript hazır</span>
-                      ) : null}
-                      {call.processingStatus === "Failed" && call.errorMessage ? (
-                        <p className="mt-1 max-w-xs text-xs text-red-700">{call.errorMessage}</p>
-                      ) : null}
-                      {call.processingStatus === "Role Review" && call.errorMessage ? (
-                        <p className="mt-1 max-w-xs text-xs text-amber-950">{call.errorMessage}</p>
-                      ) : null}
-                      {call.processingStatus === "Deleting" ? (
+      {!loading && visibleCalls.length > 0 ? (
+        <div className="panel mt-4 overflow-x-auto rounded-3xl">
+          <div className="min-w-[880px] px-2 sm:px-4">
+            <div
+              className={`grid ${TABLE_COLUMNS} items-center gap-x-4 gap-y-0 border-b border-line py-3 text-left text-xs text-muted`}
+            >
+              <span className={TABLE_CELL}>Temsilci</span>
+              <button type="button" className={TABLE_CELL} onClick={() => toggleSort("date")}>
+                Tarih{sortMark("date")}
+              </button>
+              <button type="button" className={`${TABLE_CELL} justify-end`} onClick={() => toggleSort("score")}>
+                Puan{sortMark("score")}
+              </button>
+              <button type="button" className={`${TABLE_CELL} justify-end`} onClick={() => toggleSort("csat")}>
+                CSAT{sortMark("csat")}
+              </button>
+              <span className={TABLE_CELL}>Dikkat</span>
+              <span className={`${TABLE_CELL} justify-end`}>
+                <span className="sr-only">İşlem</span>
+              </span>
+            </div>
+            {visibleCalls.map((call, index) => {
+              const expandable = Boolean(call.errorMessage) || (call.processingStatus === "Pending" && call.processingStage === "evaluation");
+              const open = expandedId === call.callId;
+              const selected = index === Math.min(selectedIndex, visibleCalls.length - 1);
+              const scoreTitle = call.isManuallyOverridden ? scoreWithAi(call) : "";
+              return (
+                <div key={call.callId} className="border-b border-line last:border-b-0">
+                  <div
+                    role={call.processingStatus === "Deleting" ? undefined : "link"}
+                    tabIndex={call.processingStatus === "Deleting" ? undefined : 0}
+                    data-call-index={index}
+                    className={`data-row grid ${TABLE_COLUMNS} min-h-[3.25rem] items-center gap-x-4 gap-y-0 ${
+                      selected ? "is-selected" : ""
+                    } ${call.processingStatus === "Deleting" ? "opacity-60" : "cursor-pointer"}`}
+                    title={call.callId}
+                    onClick={() => openCall(call)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        openCall(call);
+                      }
+                    }}
+                  >
+                    <div className="min-w-0 self-center">
+                      {call.representativeId ? (
                         <button
                           type="button"
-                          className="mt-2 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-800 disabled:opacity-60"
-                          onClick={() => resumeDelete(call.callId)}
-                          disabled={deletingId === call.callId}
+                          className="block max-w-full truncate text-left text-sm font-medium text-ink underline-offset-2 hover:underline"
+                          title={call.representativeName || "Temsilci yok"}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            updateFilter("representativeId", call.representativeId);
+                          }}
                         >
-                          {deletingId === call.callId ? "Siliniyor" : "Silmeyi sürdür"}
+                          {call.representativeName || "Temsilci yok"}
                         </button>
-                      ) : null}
+                      ) : (
+                        <p className="truncate text-sm font-medium text-ink">{call.representativeName || "Temsilci yok"}</p>
+                      )}
+                    </div>
+                    <p className={`${TABLE_CELL} whitespace-nowrap text-sm text-muted`}>{formatCallDate(call.callDate)}</p>
+                    <div
+                      className={`${TABLE_CELL} justify-end gap-1.5`}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => event.stopPropagation()}
+                    >
+                      <ScoreMeter
+                        score={call.currentScore}
+                        empty=""
+                        numericOnly
+                        colored
+                        target={85}
+                        title={scoreTitle}
+                      />
+                      {call.isManuallyOverridden ? <ManualDot call={call} /> : null}
+                    </div>
+                    <div
+                      className={`${TABLE_CELL} justify-end`}
+                      onClick={(event) => event.stopPropagation()}
+                      onKeyDown={(event) => event.stopPropagation()}
+                    >
+                      <CsatMeter average={call.csatScore} voteCount={call.csatCount} empty="" compact />
+                    </div>
+                    <div className={`${TABLE_CELL} min-w-0`}>
+                      <AttentionCell call={call} />
+                    </div>
+                    <div className={`${TABLE_CELL} justify-end gap-1.5`}>
                       {call.processingStatus === "Failed" ? (
                         <button
                           type="button"
-                          className="mt-2 rounded-md border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-800 disabled:opacity-60"
-                          onClick={() => retryCall(call.callId)}
+                          className="rounded-full border border-line px-2.5 py-1 text-xs font-medium"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            retryCall(call.callId);
+                          }}
                           disabled={retryingId === call.callId}
                         >
-                          {retryingId === call.callId ? "Deneniyor" : "Yeniden dene"}
+                          {retryingId === call.callId ? "…" : "Yeniden dene"}
                         </button>
                       ) : null}
-                    </td>
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-700">{scoreWithAi(call)}</td>
-                    <td className="px-4 py-3 text-slate-700">{csatSummary(call)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                      {call.processingStatus === "Deleting" ? (
+                        <button
+                          type="button"
+                          className="rounded-full border border-danger/40 px-2 py-1 text-xs text-danger"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            resumeDelete(call.callId);
+                          }}
+                          disabled={deletingId === call.callId}
+                        >
+                          {deletingId === call.callId ? "…" : "Sürdür"}
+                        </button>
+                      ) : null}
+                      {expandable ? (
+                        <button
+                          type="button"
+                          aria-expanded={open}
+                          aria-label={open ? "Satır özetini kapat" : "Satır özetini aç"}
+                          className="grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-canvas"
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setExpandedId(open ? "" : call.callId);
+                          }}
+                        >
+                          <ChevronRight
+                            size={16}
+                            className={`transition-transform ${open ? "rotate-90" : ""}`}
+                            aria-hidden="true"
+                          />
+                        </button>
+                      ) : call.processingStatus === "Deleting" ? null : (
+                        <ChevronRight size={16} className="row-arrow shrink-0 text-muted" aria-hidden="true" />
+                      )}
+                    </div>
+                  </div>
+                  {open ? (
+                    <div className="border-t border-line py-2 text-xs text-muted">
+                      {call.processingStatus === "Pending" && call.processingStage === "evaluation" ? (
+                        <p>Transkript hazır</p>
+                      ) : null}
+                      {call.errorMessage ? <p className="max-w-xl text-ink">{call.errorMessage}</p> : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
         </div>
       ) : null}
     </section>

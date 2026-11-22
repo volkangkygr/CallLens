@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { apiRequest, apiUpload } from "../api";
-import { classifyLocalFile } from "../bulkUpload";
+import { classifyLocalFile, suggestRepresentativeId } from "../bulkUpload";
+import Skeleton from "../components/Skeleton";
+import { sameIdentity } from "../present";
 
 export default function UploadCallPage() {
   const { user } = useOutletContext();
@@ -15,6 +17,7 @@ export default function UploadCallPage() {
   const [callDate, setCallDate] = useState("");
   const [files, setFiles] = useState([]);
   const [report, setReport] = useState(null);
+  const [dragOver, setDragOver] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -98,36 +101,49 @@ export default function UploadCallPage() {
     }
   }
 
+  const preview = files.map((file) => ({ file, row: classifyLocalFile(file) }));
+  const queuedCount = preview.filter((item) => item.row.accepted).length;
+  const selectedRepresentative = representatives.find((item) => item.representativeId === representativeId);
+  const selectedName = selectedRepresentative?.fullName || selectedRepresentative?.name || "";
+
+  function chooseFiles(list) {
+    const next = Array.from(list ?? []);
+    setFiles(next);
+    const suggested = suggestRepresentativeId(next, representatives);
+    if (suggested) {
+      setRepresentativeId(suggested);
+    }
+  }
+
   return (
     <section className="max-w-2xl">
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-2xl font-semibold">Çağrı Yükle</h1>
-        <Link to="/calls" className="text-sm font-medium text-slate-700">
-          Çağrılara dön
-        </Link>
-      </div>
-      <p className="mt-3 rounded-md border border-slate-200 bg-white px-4 py-3 text-sm text-slate-700">
-        Bir veya daha fazla dosya seçin. Her dosya ayrı çağrı olarak sıraya girer ve tek tek
-        işlenir. Desteklenen biçim MP3 veya WAV’tır. Boyut en fazla 50 MB, süre en fazla 10
-        dakikadır. Kayıt iki konuşmacılı olmalıdır.
-      </p>
+      <h1>Çağrı Yükle</h1>
+      <p className="mt-1 text-sm text-muted">Dosyalar sırayla tek kuyruğa yazılır.</p>
+      <ul className="mt-3 flex flex-wrap gap-2 text-xs text-muted">
+        <li className="rounded-full border border-line px-3 py-1">MP3 / WAV</li>
+        <li className="rounded-full border border-line px-3 py-1">En fazla 50 MB</li>
+        <li className="rounded-full border border-line px-3 py-1">En fazla 10 dk</li>
+        <li className="rounded-full border border-line px-3 py-1">2–4 konuşmacı</li>
+      </ul>
 
       {pageError ? (
-        <p className="mt-4 text-sm text-red-700" role="alert">
+        <p className="mt-4 text-sm text-danger" role="alert">
           {pageError}
         </p>
       ) : null}
-
-      {loading ? <p className="mt-6 text-slate-600">Yükleniyor</p> : null}
+      {loading ? <Skeleton lines={3} /> : null}
 
       {!loading && !pageError ? (
-        <form onSubmit={handleSubmit} className="mt-6 rounded-lg bg-white p-5 shadow-sm">
-          <label className="block text-sm font-medium text-slate-800" htmlFor="representative">
+        <form onSubmit={handleSubmit} className="panel mt-6 p-5">
+          <label className="block text-sm font-medium" htmlFor="representative">
             Temsilci
           </label>
           {representatives.length === 0 ? (
-            <p className="mt-2 text-sm text-slate-700">
-              Aktif temsilci yok. Yüklemeden önce Temsilciler sayfasından bir temsilci ekleyin.
+            <p className="mt-2 text-sm text-muted">
+              Aktif temsilci yok.{" "}
+              <Link to="/representatives" className="font-medium text-ink underline">
+                Temsilciler sayfasından bir temsilci ekleyin.
+              </Link>
             </p>
           ) : (
             <select
@@ -135,17 +151,20 @@ export default function UploadCallPage() {
               required
               value={representativeId}
               onChange={(event) => setRepresentativeId(event.target.value)}
-              className="mt-2 w-full rounded-md border border-slate-300 px-3 py-2"
+              className="mt-2 w-full rounded-xl border border-line bg-canvas px-3 py-2"
             >
-              {representatives.map((item) => (
-                <option key={item.representativeId} value={item.representativeId}>
-                  {item.fullName || item.name} ({item.representativeId})
-                </option>
-              ))}
+              {representatives.map((item) => {
+                const name = item.fullName || item.name;
+                return (
+                  <option key={item.representativeId} value={item.representativeId}>
+                    {sameIdentity(name, item.representativeId) ? name : `${name} · ${item.representativeId}`}
+                  </option>
+                );
+              })}
             </select>
           )}
 
-          <label className="mt-5 block text-sm font-medium text-slate-800" htmlFor="call-date">
+          <label className="mt-5 block text-sm font-medium" htmlFor="call-date">
             Çağrı tarihi
           </label>
           <input
@@ -153,38 +172,63 @@ export default function UploadCallPage() {
             type="date"
             value={callDate}
             onChange={(event) => setCallDate(event.target.value)}
-            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
+            className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
           />
 
-          <label className="mt-5 block text-sm font-medium text-slate-800" htmlFor="call-file">
-            Ses dosyası
-          </label>
-          <input
-            id="call-file"
-            type="file"
-            multiple
-            accept=".mp3,.wav,audio/mpeg,audio/wav"
-            onChange={(event) => setFiles(Array.from(event.target.files ?? []))}
-            className="mt-1 block w-full text-sm text-slate-700"
-          />
-          {files.length > 0 ? (
-            <ul className="mt-2 text-sm text-slate-700">
-              {files.map((file) => (
-                <li key={`${file.name}-${file.size}`}>{file.name}</li>
+          <div
+            className={`mt-5 rounded-3xl border border-dashed px-4 py-8 text-center ${dragOver ? "border-ink bg-raised" : "border-line"}`}
+            onDragOver={(event) => {
+              event.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(event) => {
+              event.preventDefault();
+              setDragOver(false);
+              chooseFiles(event.dataTransfer.files);
+            }}
+          >
+            <p className="text-sm text-ink">Dosyaları bırakın</p>
+            <label className="mt-3 inline-block text-sm font-medium text-ink underline" htmlFor="call-file">
+              veya seçin
+              <input
+                id="call-file"
+                type="file"
+                multiple
+                accept=".mp3,.wav,audio/mpeg,audio/wav"
+                onChange={(event) => chooseFiles(event.target.files)}
+                className="sr-only"
+              />
+            </label>
+          </div>
+          {preview.length > 0 ? (
+            <ul className="mt-3 space-y-1 text-sm">
+              {preview.map(({ file, row }) => (
+                <li key={`${file.name}-${file.size}`} className={row.accepted ? "text-ink" : "text-danger"}>
+                  {file.name}
+                  <span className="ml-2 text-xs text-muted">{formatBytes(file.size)}</span>
+                  {row.accepted ? null : <span className="ml-2">{row.detail}</span>}
+                </li>
               ))}
             </ul>
           ) : null}
 
           {formError ? (
-            <p className="mt-4 text-sm text-red-700" role="alert">
+            <p className="mt-4 text-sm text-danger" role="alert">
               {formError}
+            </p>
+          ) : null}
+
+          {selectedName ? (
+            <p className="mt-4 text-sm text-ink">
+              Seçili temsilci: {selectedName} · {queuedCount} dosya sıraya alınacak
             </p>
           ) : null}
 
           <button
             type="submit"
             disabled={saving || representatives.length === 0}
-            className="mt-6 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
+            className="btn-primary mt-6 disabled:opacity-60"
           >
             {saving ? "Sıraya alınıyor" : "Yükle"}
           </button>
@@ -195,21 +239,39 @@ export default function UploadCallPage() {
   );
 }
 
+function formatBytes(size) {
+  if (typeof size !== "number") {
+    return "";
+  }
+  if (size < 1024 * 1024) {
+    return `${Math.max(1, Math.round(size / 1024))} KB`;
+  }
+  return `${(size / (1024 * 1024)).toLocaleString("tr-TR", { maximumFractionDigits: 1 })} MB`;
+}
+
 function UploadReport({ report, onOpenCalls }) {
   return (
-    <div className="mt-6 border-t border-slate-200 pt-4">
-      <h2 className="text-sm font-semibold text-slate-900">Yükleme özeti</h2>
+    <div className="mt-6 border-t border-line pt-4">
+      <h2 className="text-sm font-semibold">Yükleme özeti</h2>
       {report.queued.length > 0 ? (
-        <ul className="mt-2 space-y-1 text-sm text-slate-800">
+        <ul className="mt-2 space-y-1 text-sm">
           {report.queued.map((item) => (
             <li key={`ok-${item.callId || item.filename}`}>
-              {item.filename}: sıraya alındı{item.callId ? ` (${item.callId})` : ""}
+              {item.filename}: sıraya alındı
+              {item.callId ? (
+                <>
+                  {" "}
+                  <Link className="font-medium text-ink underline" to={`/calls/${item.callId}`}>
+                    {item.callId}
+                  </Link>
+                </>
+              ) : null}
             </li>
           ))}
         </ul>
       ) : null}
       {report.rejected.length > 0 ? (
-        <ul className="mt-2 space-y-1 text-sm text-red-800">
+        <ul className="mt-2 space-y-1 text-sm text-danger">
           {report.rejected.map((item) => (
             <li key={`no-${item.filename}-${item.detail}`}>
               {item.filename}: {item.detail}
@@ -218,11 +280,7 @@ function UploadReport({ report, onOpenCalls }) {
         </ul>
       ) : null}
       {report.queued.length > 0 ? (
-        <button
-          type="button"
-          onClick={onOpenCalls}
-          className="mt-4 rounded-md border border-slate-300 px-4 py-2 text-sm font-medium"
-        >
+        <button type="button" onClick={onOpenCalls} className="mt-4 rounded-xl border border-line px-4 py-2 text-sm">
           Çağrı listesine git
         </button>
       ) : null}

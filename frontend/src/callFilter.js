@@ -35,6 +35,16 @@ function matchesStatus(call, status) {
   if (status === "completed") {
     return processingStatus === "Completed";
   }
+  if (status === "final") {
+    return processingStatus === "Completed" && call?.evaluationStatus === "Final";
+  }
+  if (status === "review") {
+    return (
+      processingStatus === "Role Review"
+      || processingStatus === "Failed"
+      || call?.evaluationStatus === "Provisional"
+    );
+  }
   if (status === "queue") {
     return processingStatus === "Pending" || processingStatus === "Processing";
   }
@@ -111,11 +121,11 @@ const PRIORITY_REASONS = [
   { rank: 3, reason: "CSAT–Rubrik Çelişkisi", match: (call) => call?.csatMismatchFlag === true },
   {
     rank: 4,
-    reason: "Geçici / Unresolved",
+    reason: "Geçici İnceleme",
     match: (call) => call?.evaluationStatus === "Provisional",
   },
-  { rank: 5, reason: "Role Review", match: (call) => call?.processingStatus === "Role Review" },
-  { rank: 6, reason: "Failed", match: (call) => call?.processingStatus === "Failed" },
+  { rank: 5, reason: "Rol İncelemesi", match: (call) => call?.processingStatus === "Role Review" },
+  { rank: 6, reason: "İşlem Başarısız", match: (call) => call?.processingStatus === "Failed" },
 ];
 
 export const REVIEW_PRIORITY_LIMIT = 5;
@@ -168,4 +178,90 @@ export function representativeOptions(calls) {
     seen.set(id, { representativeId: id, name, label });
   }
   return [...seen.values()].sort((left, right) => left.name.localeCompare(right.name, "tr"));
+}
+
+export function summarizeCalls(calls) {
+  const list = (Array.isArray(calls) ? calls : []).filter((call) => call?.processingStatus !== "Deleting");
+  let finalCount = 0;
+  let knockoutCount = 0;
+  let reviewCount = 0;
+  for (const call of list) {
+    if (call.knockoutFailed === true) {
+      knockoutCount += 1;
+    }
+    if (call.processingStatus === "Completed" && call.evaluationStatus === "Final") {
+      finalCount += 1;
+    }
+    if (
+      call.processingStatus === "Role Review"
+      || call.processingStatus === "Failed"
+      || call.evaluationStatus === "Provisional"
+    ) {
+      reviewCount += 1;
+    }
+  }
+  return {
+    total: list.length,
+    finalCount,
+    knockoutCount,
+    reviewCount,
+  };
+}
+
+function sortValue(call, key) {
+  if (key === "date") {
+    return isIsoDate(call?.callDate) ? call.callDate : null;
+  }
+  if (key === "score") {
+    return typeof call?.currentScore === "number" && !Number.isNaN(call.currentScore) ? call.currentScore : null;
+  }
+  if (key === "csat") {
+    if (!call?.csatCount || typeof call.csatScore !== "number" || Number.isNaN(call.csatScore)) {
+      return null;
+    }
+    return call.csatScore;
+  }
+  if (key === "gap") {
+    if (call?.csatMismatchFlag !== true || !call?.csatCount) {
+      return null;
+    }
+    if (typeof call.currentScore !== "number" || Number.isNaN(call.currentScore)) {
+      return null;
+    }
+    if (typeof call.csatScore !== "number" || Number.isNaN(call.csatScore)) {
+      return null;
+    }
+    return Math.abs(call.currentScore - call.csatScore * 20);
+  }
+  return null;
+}
+
+export function sortCalls(calls, sort) {
+  const list = Array.isArray(calls) ? [...calls] : [];
+  const key = sort?.key;
+  if (key !== "date" && key !== "score" && key !== "csat" && key !== "gap") {
+    return list;
+  }
+  const direction = sort?.direction === "desc" ? -1 : 1;
+  list.sort((left, right) => {
+    const leftValue = sortValue(left, key);
+    const rightValue = sortValue(right, key);
+    if (leftValue === null && rightValue === null) {
+      return String(left?.callId ?? "").localeCompare(String(right?.callId ?? ""), "tr");
+    }
+    if (leftValue === null) {
+      return 1;
+    }
+    if (rightValue === null) {
+      return -1;
+    }
+    if (leftValue < rightValue) {
+      return -1 * direction;
+    }
+    if (leftValue > rightValue) {
+      return 1 * direction;
+    }
+    return String(left?.callId ?? "").localeCompare(String(right?.callId ?? ""), "tr");
+  });
+  return list;
 }

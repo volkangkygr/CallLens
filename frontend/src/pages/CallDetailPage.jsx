@@ -1,9 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
+import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
 import { activeSegment } from "../audioSync";
-import { MismatchBadge, SignalBadges, callBadge, csatSummary, sameIdentity, scoreLabel } from "./CallsPage";
+import { readCatalog, subscribeCatalog } from "../catalog";
+import CsatMeter from "../components/CsatMeter";
+import ScoreGauge from "../components/ScoreGauge";
+import { ManualDot, SignalList, StatusBadge } from "../components/Signals";
+import TalkStack from "../components/TalkStack";
+import TurnRail from "../components/TurnRail";
+import Waveform from "../components/Waveform";
+import { useReducedMotion } from "../motion";
+import { auditStatus, formatCallDate, formatScore, formatSeconds, formatShare, sameIdentity, speakerRoleName } from "../present";
 
 const ACTIVE_TICK_MS = 250;
 
@@ -12,39 +21,6 @@ const ANSWER_LABELS = {
   No: "Hayır",
   Unresolved: "Yanıtlanmamış",
 };
-
-function formatCallDate(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) {
-    return value;
-  }
-  return `${match[3]}.${match[2]}.${match[1]}`;
-}
-
-function formatSeconds(value) {
-  if (typeof value !== "number" || Number.isNaN(value)) {
-    return "—";
-  }
-  const text = value.toLocaleString("tr-TR", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  });
-  return `${text} sn`;
-}
-
-function formatShare(value) {
-  if (typeof value !== "number" || Number.isNaN(value)) {
-    return "—";
-  }
-  return `${(value * 100).toLocaleString("tr-TR", {
-    minimumFractionDigits: 1,
-    maximumFractionDigits: 1,
-  })}%`;
-}
-
-function hasTalkMetrics(call) {
-  return typeof call?.turnCount === "number" || Array.isArray(call?.speakerShares);
-}
 
 function formatStamp(value) {
   if (!value) {
@@ -57,15 +33,42 @@ function formatStamp(value) {
   return date.toLocaleString("tr-TR");
 }
 
-function speakerTitle(label, roles) {
-  if (roles[label] === "Customer") {
-    return "Müşteri";
-  }
-  if (roles[label] === "Representative") {
-    return "Temsilci";
-  }
-  return `Konuşmacı atanmadı (${label})`;
+function clock(value) {
+  const total = Math.max(0, Math.floor(Number(value) || 0));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${String(seconds).padStart(2, "0")}`;
 }
+
+function speakerTitle(label, roles, labels) {
+  return speakerRoleName(label, roles, labels);
+}
+
+function feedbackComments(call) {
+  const rows = [];
+  if (typeof call?.csatLastComment === "string" && call.csatLastComment.trim()) {
+    rows.push(call.csatLastComment.trim());
+  }
+  if (Array.isArray(call?.csatComments)) {
+    for (const comment of call.csatComments) {
+      if (typeof comment !== "string") {
+        continue;
+      }
+      const text = comment.trim();
+      if (text && !rows.includes(text)) {
+        rows.push(text);
+      }
+    }
+  }
+  return rows;
+}
+
+const AUDIT_TONE = {
+  danger: "border-danger/40 bg-danger/10 text-danger",
+  warning: "border-warning/40 bg-warning/10 text-warning",
+  positive: "border-positive/40 bg-positive/10 text-positive",
+  muted: "border-line text-muted",
+};
 
 function speakerLabels(segments) {
   return [...new Set(segments.map((segment) => segment.speakerLabel))].sort();
@@ -111,10 +114,22 @@ function applySummaryBadges(current, summary) {
   };
 }
 
+function answerClass(value) {
+  if (value === "Yes") {
+    return "border-positive/40 text-positive";
+  }
+  if (value === "Unresolved") {
+    return "border-warning/40 text-warning";
+  }
+  return "border-line text-muted";
+}
+
 export default function CallDetailPage() {
   const { callId } = useParams();
+  const location = useLocation();
   const navigate = useNavigate();
   const { user } = useOutletContext();
+  const reduced = useReducedMotion();
   const audioRef = useRef(null);
   const segmentRefs = useRef(new Map());
   const activeTick = useRef(0);
@@ -126,6 +141,7 @@ export default function CallDetailPage() {
   const [audioUrl, setAudioUrl] = useState("");
   const [audioError, setAudioError] = useState("");
   const [activeSegmentId, setActiveSegmentId] = useState("");
+  const [playhead, setPlayhead] = useState({ time: 0, duration: 0 });
   const [drafts, setDrafts] = useState({});
   const [reasons, setReasons] = useState({});
   const [savingId, setSavingId] = useState("");
@@ -137,6 +153,10 @@ export default function CallDetailPage() {
   const [noteText, setNoteText] = useState("");
   const [noteError, setNoteError] = useState("");
   const [savingNote, setSavingNote] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [openItem, setOpenItem] = useState("");
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -145,6 +165,10 @@ export default function CallDetailPage() {
   const [openingLink, setOpeningLink] = useState(false);
   const [resettingCsat, setResettingCsat] = useState(false);
   const [qrSvg, setQrSvg] = useState("");
+  const [playing, setPlaying] = useState(false);
+  const [catalogCalls, setCatalogCalls] = useState(() => readCatalog().calls);
+
+  useEffect(() => subscribeCatalog((snapshot) => setCatalogCalls(snapshot.calls)), []);
 
   const loadCall = useCallback(async () => {
     const token = await user.getIdToken();
@@ -323,25 +347,51 @@ export default function CallDetailPage() {
     }
     segmentRefs.current.get(activeSegmentId)?.scrollIntoView({
       block: "nearest",
-      behavior: "smooth",
+      behavior: reduced ? "auto" : "smooth",
     });
-  }, [activeSegmentId]);
+  }, [activeSegmentId, reduced]);
+
+  function togglePlay() {
+    const audio = audioRef.current;
+    if (!audio) {
+      return;
+    }
+    if (audio.paused) {
+      audio.play().catch(() => {});
+    } else {
+      audio.pause();
+    }
+  }
+
+  function seekRatio(ratio) {
+    const audio = audioRef.current;
+    if (!audio || !Number.isFinite(audio.duration)) {
+      return;
+    }
+    playFrom(ratio * audio.duration);
+  }
 
   function playFrom(startTime) {
     const audio = audioRef.current;
     if (!audio) {
       return;
     }
-    audio.currentTime = Number(startTime) || 0;
+    const next = Number(startTime) || 0;
+    audio.currentTime = next;
+    setPlayhead((current) => ({ ...current, time: next }));
     audio.play().catch(() => {});
   }
 
   function onAudioTime(event) {
-    syncActiveSegment(event.currentTarget.currentTime, false);
+    const audio = event.currentTarget;
+    setPlayhead({ time: audio.currentTime, duration: audio.duration || 0 });
+    syncActiveSegment(audio.currentTime, false);
   }
 
   function onAudioSeeked(event) {
-    syncActiveSegment(event.currentTarget.currentTime, true);
+    const audio = event.currentTarget;
+    setPlayhead({ time: audio.currentTime, duration: audio.duration || 0 });
+    syncActiveSegment(audio.currentTime, true);
   }
 
   async function saveDecision(questionId) {
@@ -521,579 +571,598 @@ export default function CallDetailPage() {
     }
   }
 
+  const queueIds = Array.isArray(location.state?.queueIds)
+    ? location.state.queueIds.filter((item) => typeof item === "string" && item)
+    : null;
+  const catalogNeighbors = catalogCalls.filter((item) => item.processingStatus !== "Deleting");
+  const neighbors = queueIds && queueIds.includes(callId)
+    ? queueIds.map(
+        (id) => catalogNeighbors.find((item) => item.callId === id) ?? { callId: id, processingStatus: "Completed" },
+      )
+    : catalogNeighbors;
+  const neighborIndex = neighbors.findIndex((item) => item.callId === callId);
+
+  function openNeighbor(nextId) {
+    navigate(`/calls/${nextId}`, { state: location.state });
+  }
+
+  useEffect(() => {
+    function onKey(event) {
+      if (neighborIndex < 0 || neighbors.length < 2) {
+        return;
+      }
+      const tag = event.target?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || event.target?.isContentEditable) {
+        return;
+      }
+      const forward = event.key === "ArrowRight" || event.key === "]";
+      const backward = event.key === "ArrowLeft" || event.key === "[";
+      if (!forward && !backward) {
+        return;
+      }
+      const next = forward ? neighbors[neighborIndex + 1] : neighbors[neighborIndex - 1];
+      if (!next) {
+        return;
+      }
+      event.preventDefault();
+      navigate(`/calls/${next.callId}`, { state: location.state });
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [neighborIndex, neighbors, navigate, location.state]);
+
   if (loading) {
-    return <p className="text-slate-600">Yükleniyor</p>;
+    return <p className="text-muted">Yükleniyor</p>;
   }
 
   if (!call) {
     return (
       <section>
-        <Link className="text-sm text-slate-600 underline" to="/calls">
+        <Link className="text-sm text-muted" to="/calls">
           Çağrılara dön
         </Link>
-        <p className="mt-4 text-sm text-red-700" role="alert">
+        <p className="mt-4 text-sm text-danger" role="alert">
           {pageError || "Çağrı bulunamadı."}
         </p>
       </section>
     );
   }
 
-  const badge = callBadge(call);
   const labels = speakerLabels(call.segments);
+  const audit = auditStatus(call);
+  const comments = feedbackComments(call);
+  const hasFeedback = comments.length > 0 || (typeof call.csatScore === "number" && call.csatCount > 0);
   const showRoles = canCorrectRoles(call);
   const starts = Object.fromEntries(call.segments.map((segment) => [segment.segmentId, segment.startTime]));
+  const hasMetrics = typeof call.turnCount === "number" || Array.isArray(call.speakerShares);
 
   return (
-    <section className="dossier-sheet max-w-4xl">
+    <section className="dossier-sheet">
       <p className="dossier-banner">Kalite Denetim Dosyası</p>
-      <Link className="no-print text-sm text-slate-600 underline" to="/calls">
-        Çağrılara dön
-      </Link>
-      <div className="mt-4 flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-semibold">{call.callId}</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            {call.representativeName}
-            {sameIdentity(call.representativeName, call.representativeId)
-              ? ""
-              : ` · ${call.representativeId}`}
+          <Link to="/calls" className="no-print text-sm text-muted">
+            Çağrılara dön
+          </Link>
+          <p className="mt-1 text-xs text-muted">
+            {call.callId}
             {" · "}
             {formatCallDate(call.callDate)}
           </p>
-            <div className="mt-3 flex flex-wrap items-center gap-3">
-            {badge ? (
-              <span className={`inline-flex rounded-full px-2.5 py-1 text-xs font-medium ${badge.className}`}>
-                {badge.label}
-              </span>
-            ) : null}
-            {call.isManuallyOverridden ? (
-              <span className="inline-flex rounded-full bg-violet-100 px-2.5 py-1 text-xs font-medium text-violet-950">
-                Manuel Düzenlendi
-              </span>
-            ) : null}
-            <MismatchBadge call={call} />
-            <SignalBadges call={call} />
-          </div>
-          <div className="mt-3 flex flex-wrap gap-4 rounded-md border border-slate-200 bg-white px-3 py-2">
-            <p className="text-sm text-slate-800">
-              Güncel Puan: {scoreLabel(call.currentScore)}
-            </p>
-            <p className="text-sm text-slate-800">
-              Müşteri CSAT: {csatSummary(call)}
-            </p>
-            {call.hasEvaluation ? (
-              <p className="text-sm text-slate-600">
-                Özgün AI Puanı: {scoreLabel(call.originalScore)}
-              </p>
-            ) : (
-              <p className="dossier-original text-sm text-slate-600">
-                Özgün AI Puanı: {scoreLabel(call.originalScore)}
-              </p>
-            )}
-          </div>
-          {call.errorMessage ? (
-            <p className="mt-2 max-w-xl text-sm text-slate-700">{call.errorMessage}</p>
-          ) : null}
+          <h1 className="mt-1 text-[26px]">{call.representativeName || call.callId}</h1>
+          <p className="mt-1 flex items-center gap-2 text-sm text-muted">
+            <span>
+              {sameIdentity(call.representativeName, call.representativeId) ? "Konuşma" : call.representativeId}
+              {call.segments.length ? ` · ${call.segments.length} konuşma parçası` : ""}
+              {typeof call.turnCount === "number" ? ` · ${call.turnCount} tur` : ""}
+            </span>
+            <ManualDot call={call} />
+          </p>
         </div>
-        <div className="no-print flex flex-col items-end gap-2">
+        <div className="no-print flex items-center gap-2">
+          <button type="button" className="btn-ghost" onClick={() => window.print()}>
+            Yazdır
+          </button>
+          <div className="relative">
           <button
             type="button"
-            className="rounded-md bg-slate-900 px-3 py-2 text-sm font-medium text-white"
-            onClick={() => window.print()}
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            className="btn-ghost"
+            onClick={() => setMenuOpen((open) => !open)}
           >
-            Denetim Dosyasını Yazdır
+            Diğer
           </button>
-          <label className="flex max-w-xs items-start gap-2 text-sm text-slate-700">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={includeTranscript}
-              onChange={(event) => setIncludeTranscript(event.target.checked)}
-            />
-            Yazdırmaya tam transkripti dahil et
-          </label>
-        <div className="flex gap-2">
-          {call.processingStatus === "Failed" ? (
-            <button
-              type="button"
-              className="rounded-md border border-slate-300 px-3 py-2 text-sm font-medium disabled:opacity-60"
-              onClick={retryCall}
-              disabled={retrying}
-            >
-              {retrying ? "Deneniyor" : "Yeniden dene"}
-            </button>
+          {menuOpen ? (
+            <div role="menu" className="panel absolute right-0 z-20 mt-2 w-72 p-3">
+              <button type="button" className="block w-full rounded-xl px-2 py-2 text-left text-sm" onClick={() => window.print()}>
+                Denetim Dosyasını Yazdır
+              </button>
+              <label className="mt-2 flex items-start gap-2 text-sm text-muted">
+                <input
+                  type="checkbox"
+                  className="mt-1"
+                  checked={includeTranscript}
+                  onChange={(event) => setIncludeTranscript(event.target.checked)}
+                />
+                Yazdırmaya tam transkripti dahil et
+              </label>
+              {call.processingStatus === "Failed" ? (
+                <button type="button" className="mt-2 block w-full rounded-xl px-2 py-2 text-left text-sm" onClick={retryCall} disabled={retrying}>
+                  {retrying ? "Deneniyor" : "Yeniden dene"}
+                </button>
+              ) : null}
+              {call.hasEvaluation && call.isManuallyOverridden ? (
+                <button
+                  type="button"
+                  className="mt-2 block w-full rounded-xl px-2 py-2 text-left text-sm"
+                  onClick={() => revertToAi()}
+                  disabled={revertingId === "all"}
+                >
+                  {revertingId === "all" ? "Dönülüyor" : "AI Kararına Geri Dön"}
+                </button>
+              ) : null}
+              <button type="button" className="mt-2 block w-full rounded-xl px-2 py-2 text-left text-sm text-danger" onClick={() => setDeleteDialog(true)}>
+                Sil
+              </button>
+            </div>
           ) : null}
-          <button
-            type="button"
-            className="rounded-md border border-red-300 px-3 py-2 text-sm font-medium text-red-800"
-            onClick={() => setDeleteDialog(true)}
-          >
-            Çağrıyı sil
-          </button>
-          {call.hasEvaluation && call.isManuallyOverridden ? (
-            <button
-              type="button"
-              className="rounded-md border border-violet-300 px-3 py-2 text-sm font-medium text-violet-950 disabled:opacity-60"
-              onClick={() => revertToAi()}
-              disabled={revertingId === "all"}
-            >
-              {revertingId === "all" ? "Dönülüyor" : "AI Kararına Geri Dön"}
-            </button>
-          ) : null}
-        </div>
+          </div>
         </div>
       </div>
 
       {pageError ? (
-        <p className="no-print mt-4 text-sm text-red-700" role="alert">
+        <p className="no-print mt-4 text-sm text-danger" role="alert">
           {pageError}
         </p>
       ) : null}
-
-      <div className="no-print mt-6 rounded-lg bg-white p-4 shadow-sm">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <h2 className="font-medium">Müşteri Değerlendirme QR Kodu</h2>
-          {call.csatCount > 0 ? (
-            <button
-              type="button"
-              className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-800 disabled:opacity-60"
-              onClick={resetCsat}
-              disabled={resettingCsat}
-            >
-              {resettingCsat ? "Sıfırlanıyor" : "CSAT Oylarını Sıfırla"}
+      {call.errorMessage ? <p className="mt-3 max-w-xl text-sm text-muted">{call.errorMessage}</p> : null}
+      <div className="dossier-hero mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,0.7fr)]">
+        <div className="glass glass-card relative rounded-3xl p-4">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <StatusBadge call={call} />
+            <SignalList call={call} />
+          </div>
+          <div className="no-print flex items-center gap-3">
+            <button type="button" className="btn-primary size-11 shrink-0 rounded-full p-0" onClick={togglePlay} disabled={!audioUrl} aria-label={playing ? "Duraklat" : "Oynat"}>
+              {playing ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
             </button>
-          ) : null}
-        </div>
-        {call.csatLastComment ? (
-          <blockquote className="mt-3 border-l-4 border-slate-400 bg-slate-50 px-3 py-2 text-sm text-slate-800">
-            Son Müşteri Yorumu: “{call.csatLastComment}”
-          </blockquote>
-        ) : null}
-        {Array.isArray(call.csatComments)
-          ? call.csatComments
-              .filter((comment) => comment && comment !== call.csatLastComment)
-              .map((comment, index) => (
-                <blockquote
-                  key={`${index}-${comment}`}
-                  className="mt-2 border-l-4 border-slate-200 px-3 py-2 text-sm text-slate-600"
-                >
-                  Müşteri yorumu: “{comment}”
-                </blockquote>
-              ))
-          : null}
-        {csatLink ? (
-          <div className="mt-3 flex flex-wrap items-start gap-4">
-            {qrSvg ? (
-              <img src={qrSvg} alt="Müşteri değerlendirme QR kodu" width={220} height={220} />
-            ) : null}
             <div className="min-w-0 flex-1">
-              <p className="break-all text-sm text-slate-700">{csatLink}</p>
-              {localQr ? (
-                <p className="mt-2 text-sm text-amber-900">
-                  Bu bağlantı yalnızca bu bilgisayarda açılır. Sunumu tünel adresinden açın.
-                </p>
-              ) : null}
+              <Waveform
+                src={audioUrl}
+                progress={playhead.duration ? playhead.time / playhead.duration : 0}
+                onSeek={seekRatio}
+              />
+              <p className="mt-1 text-xs tabular-nums text-muted">
+                {clock(playhead.time)} / {clock(playhead.duration)}
+              </p>
             </div>
           </div>
-        ) : (
-          <button
-            type="button"
-            className="mt-3 rounded-md bg-slate-900 px-4 py-2 text-sm font-medium text-white disabled:opacity-60"
-            onClick={openCsatLink}
-            disabled={openingLink}
-          >
-            {openingLink ? "Hazırlanıyor" : "QR kodunu göster"}
-          </button>
-        )}
-        {linkError ? (
-          <p className="mt-3 text-sm text-red-700" role="alert">
-            {linkError}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="no-print mt-6 rounded-lg bg-white p-4 shadow-sm">
-        <h2 className="font-medium">Ses kaydı</h2>
-        {audioUrl ? (
-          <audio
-            ref={audioRef}
-            className="mt-3 w-full"
-            controls
-            src={audioUrl}
-            onTimeUpdate={onAudioTime}
-            onSeeked={onAudioSeeked}
+          {audioUrl ? (
+            <audio
+              ref={audioRef}
+              className="sr-only"
+              src={audioUrl}
+              onTimeUpdate={onAudioTime}
+              onSeeked={onAudioSeeked}
+              onLoadedMetadata={onAudioTime}
+              onPlay={() => setPlaying(true)}
+              onPause={() => setPlaying(false)}
+            />
+          ) : null}
+          <TurnRail
+            segments={call.segments}
+            roles={call.speakerRoles}
+            duration={playhead.duration}
+            time={playhead.time}
+            activeSegmentId={activeSegmentId}
+            onSeek={playFrom}
           />
-        ) : null}
-        {audioError ? (
-          <p className="mt-3 text-sm text-red-700" role="alert">
-            {audioError}
-          </p>
-        ) : null}
-      </div>
-
-      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
-        <h2 className="font-medium">Transkript</h2>
-        {hasTalkMetrics(call) ? (
-          <div className="mt-3 rounded-md bg-slate-50 px-3 py-2">
-            <p className="text-sm font-medium text-slate-900">Konuşma Dağılımı & Sessizlik</p>
-            <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-700">
+          {audioError ? (
+            <p className="mt-3 text-sm text-danger" role="alert">
+              {audioError}
+            </p>
+          ) : null}
+        </div>
+        <div className="flex flex-col gap-4">
+          <div className="glass glass-card rounded-3xl p-4">
+            <ScoreGauge
+              score={call.currentScore}
+              originalScore={call.hasEvaluation ? call.originalScore : null}
+            />
+            <p className={`mt-3 rounded-xl border px-3 py-2 text-sm ${AUDIT_TONE[audit.tone]}`}>{audit.label}</p>
+            {hasFeedback ? (
+              <div className="mt-3">
+                <p className="text-xs font-medium text-muted">Müşteri Geri Bildirimi</p>
+                <div className="mt-2">
+                  <CsatMeter average={call.csatScore} voteCount={call.csatCount} />
+                </div>
+                {comments.map((comment) => (
+                  <blockquote key={comment} className="mt-2 text-sm text-ink">
+                    “{comment}”
+                  </blockquote>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-2">
+                <CsatMeter average={call.csatScore} voteCount={call.csatCount} />
+              </div>
+            )}
+            {call.hasEvaluation ? null : (
+              <p className="dossier-original mt-2 text-sm text-muted">Özgün AI puanı: {formatScore(call.originalScore)}</p>
+            )}
+          </div>
+          <div className="glass glass-card rounded-3xl p-4">
+            <TalkStack call={call} />
+            <dl className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
               <div>
-                <dt className="inline text-slate-500">Temsilci </dt>
-                <dd className="inline">{formatSeconds(call.representativeTalkSeconds)}</dd>
+                <dt className="inline">İlk temsilci yanıtı </dt>
+                <dd className="inline text-ink">{formatSeconds(call.firstResponseSeconds)}</dd>
               </div>
               <div>
-                <dt className="inline text-slate-500">Müşteri </dt>
-                <dd className="inline">{formatSeconds(call.customerTalkSeconds)}</dd>
-              </div>
-              <div>
-                <dt className="inline text-slate-500">Örtüşme </dt>
-                <dd className="inline">{formatSeconds(call.overlapSeconds)}</dd>
-              </div>
-              <div>
-                <dt className="inline text-slate-500">Sessizlik </dt>
-                <dd className="inline">{formatSeconds(call.silenceSeconds)}</dd>
-              </div>
-              <div>
-                <dt className="inline text-slate-500">En uzun sessizlik </dt>
-                <dd className="inline">{formatSeconds(call.longestSilenceSeconds)}</dd>
-              </div>
-              <div>
-                <dt className="inline text-slate-500">İlk temsilci yanıtı </dt>
-                <dd className="inline">{formatSeconds(call.firstResponseSeconds)}</dd>
-              </div>
-              <div>
-                <dt className="inline text-slate-500">Tur </dt>
-                <dd className="inline">{call.turnCount}</dd>
+                <dt className="inline">En uzun sessizlik </dt>
+                <dd className="inline text-ink">{formatSeconds(call.longestSilenceSeconds)}</dd>
               </div>
             </dl>
-            {Array.isArray(call.speakerShares) && call.speakerShares.length > 0 ? (
-              <p className="mt-2 text-xs text-slate-600">
+            {hasMetrics && Array.isArray(call.speakerShares) && call.speakerShares.length > 0 ? (
+              <p className="mt-2 text-xs text-muted">
                 {call.speakerShares
-                  .map((share) => `${share.speakerLabel} ${formatShare(share.share)}`)
+                  .map((share) => `${speakerRoleName(share.speakerLabel, call.speakerRoles, labels)} ${formatShare(share.share)}`)
                   .join(" · ")}
               </p>
             ) : null}
           </div>
-        ) : (
-          <p className="mt-3 text-sm text-slate-600">Ölçüm yok</p>
-        )}
-        <div className={includeTranscript ? "print-transcript" : "print-transcript is-off"}>
-        <h3 className="mt-4 text-sm font-medium text-slate-900">Tam transkript</h3>
-        {call.segments.length === 0 ? (
-          <p className="mt-3 text-sm text-slate-600">Transkript henüz yok.</p>
-        ) : (
-          <ul className="mt-3 flex flex-col gap-2">
-            {call.segments.map((segment) => {
-              const active = audioUrl && segment.segmentId === activeSegmentId;
-              return (
-                <li key={segment.segmentId}>
-                  <button
-                    type="button"
-                    ref={(node) => {
-                      if (node) {
-                        segmentRefs.current.set(segment.segmentId, node);
-                      } else {
-                        segmentRefs.current.delete(segment.segmentId);
-                      }
-                    }}
-                    aria-current={active ? "true" : undefined}
-                    className={`w-full rounded-md border px-3 py-2 text-left ${
-                      active
-                        ? "border-sky-500 bg-sky-50"
-                        : "border-slate-200 hover:bg-slate-50"
-                    }`}
-                    onClick={() => playFrom(segment.startTime)}
-                  >
-                    <span className="text-xs font-medium text-slate-500">
-                      {segment.segmentId}
-                      {" · "}
-                      {speakerTitle(segment.speakerLabel, call.speakerRoles)}
-                      {" · "}
-                      {segment.speakerLabel}
-                    </span>
-                    <span className="mt-1 block text-sm text-slate-900">{segment.text}</span>
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
-        )}
         </div>
       </div>
 
-      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
-        <h2 className="font-medium">Değerlendirme</h2>
-        {call.items.length === 0 ? (
-          <p className="mt-3 text-sm text-slate-600">Değerlendirme henüz yok.</p>
-        ) : (
-          <ul className="mt-3 flex flex-col gap-4">
-            {call.items.map((item) => {
-              const draft = drafts[item.questionId];
-              const dirty = draft === "Yes" || draft === "No";
-              const selected = dirty ? draft : item.reviewerDecision;
-              const changed =
-                (item.reviewerDecision && item.reviewerDecision !== item.aiAnswer) ||
-                Boolean(item.overrideReason);
-              const reasonValue =
-                reasons[item.questionId] !== undefined
-                  ? reasons[item.questionId]
-                  : item.overrideReason || "";
-              const rubric = call.questions.find((question) => question.questionId === item.questionId);
-              return (
-                <li
-                  key={item.questionId}
-                  className={`rounded-md border p-3 ${
-                    changed ? "border-violet-400 bg-violet-50" : "border-slate-200"
-                  }`}
-                >
-                  <p className="text-sm font-medium text-slate-900">
-                    {item.questionId} / v{item.questionVersion}
-                    {rubric?.knockout ? " · Zorunlu kriter" : ""}
-                  </p>
-                  <p className="mt-1 text-sm text-slate-800">{item.questionText}</p>
-                  <p className="mt-3 text-sm text-slate-700">
-                    Özgün AI yanıtı: {ANSWER_LABELS[item.aiAnswer] || item.aiAnswer}
-                  </p>
-                  <p className="mt-1 text-sm text-slate-700">
-                    Değerlendirici kararı: {item.reviewerDecision ? ANSWER_LABELS[item.reviewerDecision] : "Yok"}
-                  </p>
-                  {item.overrideReason ? (
-                    <p className="mt-1 text-sm text-violet-950">Düzeltme gerekçesi: {item.overrideReason}</p>
-                  ) : null}
-                  {item.reviewReason ? (
-                    <p
-                      className={`mt-2 text-sm ${
-                        item.uncertaintyFlag && !item.reviewerDecision
-                          ? "text-amber-950"
-                          : "text-slate-700"
-                      }`}
-                    >
-                      {item.uncertaintyFlag && !item.reviewerDecision
-                        ? `İnceleme: ${item.reviewReason}`
-                        : item.reviewReason}
-                    </p>
-                  ) : null}
-                  {item.explanation ? (
-                    <p className="mt-2 text-sm text-slate-700">{item.explanation}</p>
-                  ) : null}
-                  {item.evidence.length > 0 ? (
-                    <ul className="mt-2 flex flex-col gap-1">
-                      {item.evidence.map((entry) => (
-                        <li key={`${entry.segmentId}-${entry.quote}`}>
-                          <button
-                            type="button"
-                            className="print-evidence text-left text-sm text-slate-600 underline"
-                            onClick={() => playFrom(starts[entry.segmentId] ?? 0)}
-                          >
-                            {entry.segmentId}: {entry.quote}
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
-                  ) : null}
-                  <fieldset className="no-print mt-3 flex gap-4 text-sm">
-                    <legend className="sr-only">Karar</legend>
-                    {["Yes", "No"].map((value) => (
-                      <label key={value} className="inline-flex items-center gap-2">
-                        <input
-                          type="radio"
-                          name={`decision-${item.questionId}`}
-                          checked={selected === value}
-                          onChange={() =>
-                            setDrafts((current) => ({ ...current, [item.questionId]: value }))
-                          }
-                        />
-                        {ANSWER_LABELS[value]}
-                      </label>
-                    ))}
-                  </fieldset>
-                  {dirty && draft !== item.reviewerDecision ? (
-                    <div className="no-print mt-3">
-                      <label className="block text-sm font-medium text-slate-800" htmlFor={`reason-${item.questionId}`}>
-                        Düzeltme gerekçesi
-                      </label>
-                      <textarea
-                        id={`reason-${item.questionId}`}
-                        value={reasonValue}
-                        maxLength={300}
-                        onChange={(event) =>
-                          setReasons((current) => ({
-                            ...current,
-                            [item.questionId]: event.target.value,
-                          }))
-                        }
-                        className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-sm"
-                        rows={2}
-                      />
-                      <p className="text-xs text-slate-500">
-                        Seçim kaydedilmedi. Puan kayıtlı değerde kalır. Gerekçe en fazla 300 karakterdir.
-                      </p>
-                      <div className="mt-2 flex gap-2">
-                        <button
-                          type="button"
-                          className="rounded-md bg-slate-900 px-3 py-1.5 text-sm text-white disabled:opacity-60"
-                          onClick={() => saveDecision(item.questionId)}
-                          disabled={savingId === item.questionId}
-                        >
-                          {savingId === item.questionId ? "Kaydediliyor" : "Kaydet"}
-                        </button>
-                        <button
-                          type="button"
-                          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm"
-                          onClick={() =>
-                            setDrafts((current) => {
-                              const next = { ...current };
-                              delete next[item.questionId];
-                              return next;
-                            })
-                          }
-                        >
-                          İptal
-                        </button>
-                      </div>
-                    </div>
-                  ) : null}
-                  {item.reviewerDecision || item.overrideReason ? (
-                    <button
-                      type="button"
-                      className="no-print mt-3 rounded-md border border-violet-300 px-3 py-1.5 text-sm font-medium text-violet-950 disabled:opacity-60"
-                      onClick={() => revertToAi(item.questionId)}
-                      disabled={revertingId === item.questionId}
-                    >
-                      {revertingId === item.questionId ? "Dönülüyor" : "AI Kararına Geri Dön"}
-                    </button>
-                  ) : null}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-        {call.items.length === 0 && call.questions.length > 0 ? (
-          <ul className="mt-3 text-sm text-slate-700">
-            {call.questions.map((question) => (
-              <li key={question.questionId}>
-                {question.questionId} / v{question.version}: {question.text}
-              </li>
-            ))}
-          </ul>
-        ) : null}
-      </div>
-
-      {showRoles ? (
-        <details
-          key={call.callId}
-          className="no-print mt-6 rounded-lg bg-white p-4 shadow-sm"
-          {...(call.processingStatus === "Role Review" ? { open: true } : {})}
-        >
-          <summary className="cursor-pointer font-medium">
-            {call.processingStatus === "Role Review"
-              ? "Konuşmacı rolleri"
-              : "Konuşmacı rollerini düzenle"}
-          </summary>
-          <p className="mt-2 text-sm text-slate-600">
-            Her konuşmacı için bir rol seçin. Bir temsilci ve diğer konuşmacılar için müşteri gerekir.
-          </p>
-          <div className="mt-3 flex flex-col gap-3">
-            {labels.map((label) => (
-              <label key={label} className="text-sm text-slate-800">
-                {label}
-                <select
-                  className="mt-1 block w-full max-w-xs rounded-md border border-slate-300 px-3 py-2"
-                  value={roleChoices[label] ?? ""}
-                  onChange={(event) =>
-                    setRoleChoices((current) => ({ ...current, [label]: event.target.value }))
-                  }
-                >
-                  <option value="">Seçin</option>
-                  <option value="Customer">Müşteri</option>
-                  <option value="Representative">Temsilci</option>
-                </select>
-              </label>
-            ))}
-          </div>
-          {roleError ? (
-            <p className="mt-3 text-sm text-red-700" role="alert">
-              {roleError}
-            </p>
-          ) : null}
+      {neighborIndex >= 0 && neighbors.length > 1 ? (
+        <div className="no-print glass mt-4 flex items-center justify-between rounded-full px-3 py-2">
           <button
             type="button"
-            className="mt-4 rounded-md bg-slate-900 px-3 py-2 text-sm text-white"
-            onClick={requestRoleSave}
+            className="btn-ghost"
+            disabled={neighborIndex <= 0}
+            onClick={() => openNeighbor(neighbors[neighborIndex - 1].callId)}
           >
-            Rolleri kaydet
+            <ChevronLeft size={16} aria-hidden="true" />
+            Önceki
           </button>
-        </details>
+          <p className="text-sm tabular-nums text-muted">
+            {neighborIndex + 1} / {neighbors.length} çağrı
+          </p>
+          <button
+            type="button"
+            className="btn-ghost"
+            disabled={neighborIndex >= neighbors.length - 1}
+            onClick={() => openNeighbor(neighbors[neighborIndex + 1].callId)}
+          >
+            Sonraki
+            <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </div>
       ) : null}
 
-      <div className="mt-6 rounded-lg bg-white p-4 shadow-sm">
-        <h2 className="font-medium">Genel notlar</h2>
-        <p className="mt-2 text-sm text-slate-600">Notlar puanı değiştirmez.</p>
-        {call.notes.length === 0 ? (
-          <p className="mt-3 text-sm text-slate-600">Henüz not yok.</p>
-        ) : (
-          <ul className="mt-3 flex flex-col gap-3">
-            {call.notes.map((note) => (
-              <li key={note.noteId} className="rounded-md border border-slate-200 px-3 py-2">
-                <p className="text-sm text-slate-900">{note.content}</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {note.authorEmail || note.authorId}
-                  {note.createdAt ? ` · ${formatStamp(note.createdAt)}` : ""}
+      <div className="split-review mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,42%)_minmax(0,58%)]">
+        <div className="review-sticky space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:pr-1">
+          <div className={includeTranscript ? "print-transcript panel p-4" : "print-transcript is-off panel p-4"}>
+            <h2 className="text-base font-semibold">Tam transkript</h2>
+            {call.segments.length === 0 ? (
+              <p className="mt-3 text-sm text-muted">Transkript henüz yok.</p>
+            ) : (
+              <ul className="mt-3 flex flex-col gap-2">
+                {call.segments.map((segment) => {
+                  const active = audioUrl && segment.segmentId === activeSegmentId;
+                  return (
+                    <li key={segment.segmentId}>
+                      <button
+                        type="button"
+                        ref={(node) => {
+                          if (node) {
+                            segmentRefs.current.set(segment.segmentId, node);
+                          } else {
+                            segmentRefs.current.delete(segment.segmentId);
+                          }
+                        }}
+                        aria-current={active ? "true" : undefined}
+                        title={segment.segmentId}
+                        className={`bubble w-full rounded-xl border px-3 py-2 text-left ${
+                          active ? "is-active" : "border-line"
+                        }`}
+                        onClick={() => playFrom(segment.startTime)}
+                      >
+                        <span className="text-xs text-muted">
+                          {speakerTitle(segment.speakerLabel, call.speakerRoles, labels)}
+                          {" · "}
+                          {clock(segment.startTime)}
+                        </span>
+                        <span className="mt-1 block text-sm text-ink">{segment.text}</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-4">
+          <div className="panel p-4">
+            <h2 className="text-base font-semibold">Değerlendirme</h2>
+            {call.items.length === 0 ? <p className="mt-3 text-sm text-muted">Değerlendirme henüz yok.</p> : null}
+            <ul className="mt-3 flex flex-col gap-3">
+              {call.items.map((item) => {
+                const draft = drafts[item.questionId];
+                const dirty = draft === "Yes" || draft === "No";
+                const selected = dirty ? draft : item.reviewerDecision;
+                const changed = (item.reviewerDecision && item.reviewerDecision !== item.aiAnswer) || Boolean(item.overrideReason);
+                const reasonValue = reasons[item.questionId] !== undefined ? reasons[item.questionId] : item.overrideReason || "";
+                const rubric = call.questions.find((question) => question.questionId === item.questionId);
+                const forceOpen = item.uncertaintyFlag && !item.reviewerDecision;
+                const expanded = forceOpen || openItem === item.questionId;
+                return (
+                  <li
+                    key={item.questionId}
+                    className={`rounded-xl border p-3 ${rubric?.knockout ? "border-l-2 border-l-danger" : "border-line"} ${
+                      changed ? "border-l-2 border-l-muted" : ""
+                    }`}
+                  >
+                    <button type="button" className="w-full text-left" onClick={() => setOpenItem(expanded && !forceOpen ? "" : item.questionId)}>
+                      <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs ${answerClass(selected || item.aiAnswer)}`}>
+                        {ANSWER_LABELS[selected || item.aiAnswer] || "Yok"}
+                      </span>
+                      <p className="mt-2 text-sm text-ink">{item.questionText}</p>
+                      <p className="mt-1 text-xs text-muted">
+                        {item.questionId} / v{item.questionVersion}
+                        {rubric?.knockout ? <span className="ml-2 text-danger">Zorunlu</span> : null}
+                        {changed ? <span className="ml-2">Düzeltildi</span> : null}
+                      </p>
+                    </button>
+                    {expanded ? (
+                      <div className="mt-3">
+                        <p className="text-xs text-muted">
+                          AI {ANSWER_LABELS[item.aiAnswer] || item.aiAnswer}
+                          {" · "}
+                          Karar {item.reviewerDecision ? ANSWER_LABELS[item.reviewerDecision] : "Yok"}
+                        </p>
+                        {item.overrideReason ? <p className="mt-2 text-sm text-ink">{item.overrideReason}</p> : null}
+                        {item.reviewReason ? (
+                          <p className={`mt-2 text-sm ${item.uncertaintyFlag && !item.reviewerDecision ? "text-warning" : "text-muted"}`}>
+                            {item.uncertaintyFlag && !item.reviewerDecision ? `İnceleme: ${item.reviewReason}` : item.reviewReason}
+                          </p>
+                        ) : null}
+                        {item.explanation ? <p className="mt-2 text-sm text-ink">{item.explanation}</p> : null}
+                        {item.evidence.length > 0 ? (
+                          <ul className="mt-2 flex flex-col gap-1">
+                            {item.evidence.map((entry) => (
+                              <li key={`${entry.segmentId}-${entry.quote}`}>
+                                <button
+                                  type="button"
+                                  className="print-evidence text-left text-sm text-ink underline"
+                                  onClick={() => playFrom(starts[entry.segmentId] ?? 0)}
+                                >
+                                  {entry.quote}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        ) : null}
+                      </div>
+                    ) : null}
+                    <fieldset className="no-print mt-3 flex gap-4 text-sm">
+                      <legend className="sr-only">Karar</legend>
+                      {["Yes", "No"].map((value) => (
+                        <label key={value} className="inline-flex items-center gap-2">
+                          <input
+                            type="radio"
+                            name={`decision-${item.questionId}`}
+                            checked={selected === value}
+                            onChange={() => setDrafts((current) => ({ ...current, [item.questionId]: value }))}
+                          />
+                          {ANSWER_LABELS[value]}
+                        </label>
+                      ))}
+                    </fieldset>
+                    {dirty && draft !== item.reviewerDecision ? (
+                      <div className="no-print mt-3">
+                        <label className="block text-sm font-medium" htmlFor={`reason-${item.questionId}`}>
+                          Düzeltme gerekçesi
+                        </label>
+                        <textarea
+                          id={`reason-${item.questionId}`}
+                          value={reasonValue}
+                          maxLength={300}
+                          onChange={(event) => setReasons((current) => ({ ...current, [item.questionId]: event.target.value }))}
+                          className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-sm"
+                          rows={2}
+                        />
+                        <p className="text-xs text-muted">Seçim kaydedilmedi. Puan kayıtlı değerde kalır. Gerekçe en fazla 300 karakterdir.</p>
+                        <div className="mt-2 flex gap-2">
+                          <button
+                            type="button"
+                            className="btn-primary disabled:opacity-60"
+                            onClick={() => saveDecision(item.questionId)}
+                            disabled={savingId === item.questionId}
+                          >
+                            {savingId === item.questionId ? "Kaydediliyor" : "Kaydet"}
+                          </button>
+                          <button
+                            type="button"
+                            className="rounded-xl border border-line px-3 py-1.5 text-sm"
+                            onClick={() =>
+                              setDrafts((current) => {
+                                const next = { ...current };
+                                delete next[item.questionId];
+                                return next;
+                              })
+                            }
+                          >
+                            İptal
+                          </button>
+                        </div>
+                      </div>
+                    ) : null}
+                    {item.reviewerDecision || item.overrideReason ? (
+                      <button
+                        type="button"
+                        className="no-print mt-3 rounded-xl border border-line px-3 py-1.5 text-sm disabled:opacity-60"
+                        onClick={() => revertToAi(item.questionId)}
+                        disabled={revertingId === item.questionId}
+                      >
+                        {revertingId === item.questionId ? "Dönülüyor" : "AI Kararına Geri Dön"}
+                      </button>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+            {call.items.length === 0 && call.questions.length > 0 ? (
+              <ul className="mt-3 text-sm text-muted">
+                {call.questions.map((question) => (
+                  <li key={question.questionId}>
+                    {question.questionId} / v{question.version}: {question.text}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+
+          <div className="panel no-print p-4">
+            <button type="button" className="text-base font-semibold" aria-expanded={qrOpen} onClick={() => setQrOpen((open) => !open)}>
+              Müşteri bağlantısı
+            </button>
+            {qrOpen ? (
+              <div className="mt-3">
+                {call.csatCount > 0 ? (
+                  <button
+                    type="button"
+                    className="rounded-xl border border-line px-3 py-1.5 text-sm disabled:opacity-60"
+                    onClick={resetCsat}
+                    disabled={resettingCsat}
+                  >
+                    {resettingCsat ? "Sıfırlanıyor" : "CSAT Oylarını Sıfırla"}
+                  </button>
+                ) : null}
+                {csatLink ? (
+                  <div className="mt-3 flex flex-wrap items-start gap-4">
+                    {qrSvg ? <img src={qrSvg} alt="Müşteri değerlendirme QR kodu" width={220} height={220} /> : null}
+                    <div className="min-w-0 flex-1">
+                      <p className="break-all text-sm text-muted">{csatLink}</p>
+                      {localQr ? (
+                        <p className="mt-2 text-sm text-warning">Bu kod yalnızca bu bilgisayarda açılır. Telefonla oy için uygulamayı dış adreste açın.</p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-primary mt-3 disabled:opacity-60"
+                    onClick={openCsatLink}
+                    disabled={openingLink}
+                  >
+                    {openingLink ? "Hazırlanıyor" : "QR kodunu göster"}
+                  </button>
+                )}
+                {linkError ? (
+                  <p className="mt-3 text-sm text-danger" role="alert">
+                    {linkError}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {showRoles ? (
+            <details
+              className="panel no-print p-4"
+              {...(call.processingStatus === "Role Review" ? { open: true } : {})}
+            >
+              <summary className="cursor-pointer text-base font-semibold">
+                {call.processingStatus === "Role Review" ? "Konuşmacı rolleri" : "Konuşmacı rollerini düzenle"}
+              </summary>
+              <p className="mt-2 text-sm text-muted">Her konuşmacı için bir rol seçin. Bir temsilci ve diğer konuşmacılar için müşteri gerekir.</p>
+              <div className="mt-3 flex flex-col gap-3">
+                {labels.map((label) => (
+                  <label key={label} className="text-sm">
+                    {speakerRoleName(label, call.speakerRoles, labels)}
+                    <select
+                      className="mt-1 block w-full max-w-xs rounded-xl border border-line bg-canvas px-3 py-2"
+                      value={roleChoices[label] ?? ""}
+                      onChange={(event) => setRoleChoices((current) => ({ ...current, [label]: event.target.value }))}
+                    >
+                      <option value="">Seçin</option>
+                      <option value="Customer">Müşteri</option>
+                      <option value="Representative">Temsilci</option>
+                    </select>
+                  </label>
+                ))}
+              </div>
+              {roleError ? (
+                <p className="mt-3 text-sm text-danger" role="alert">
+                  {roleError}
                 </p>
-              </li>
-            ))}
-          </ul>
-        )}
-        <form onSubmit={saveNote} className="no-print mt-4">
-          <label className="block text-sm font-medium text-slate-800" htmlFor="note">
-            Yeni not
-          </label>
-          <textarea
-            id="note"
-            value={noteText}
-            onChange={(event) => setNoteText(event.target.value)}
-            className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2"
-            rows={3}
-          />
-          {noteError ? (
-            <p className="mt-2 text-sm text-red-700" role="alert">
-              {noteError}
-            </p>
+              ) : null}
+              <button type="button" className="btn-primary mt-4" onClick={requestRoleSave}>
+                Rolleri kaydet
+              </button>
+            </details>
           ) : null}
-          <button
-            type="submit"
-            className="mt-3 rounded-md bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-60"
-            disabled={savingNote}
-          >
-            {savingNote ? "Kaydediliyor" : "Notu kaydet"}
-          </button>
-        </form>
+
+          <div className="panel p-4">
+            <button type="button" className="text-base font-semibold" aria-expanded={notesOpen} onClick={() => setNotesOpen((open) => !open)}>
+              Not ({call.notes.length})
+            </button>
+            <p className="mt-1 text-xs text-muted">Notlar puanı değiştirmez.</p>
+            <div className={notesOpen ? "print-collapse" : "print-collapse is-shut hidden"}>
+              {call.notes.length === 0 ? <p className="mt-3 text-sm text-muted">Henüz not yok.</p> : null}
+              <ul className="mt-3 flex flex-col gap-3">
+                {call.notes.map((note) => (
+                  <li key={note.noteId} className="rounded-xl border border-line px-3 py-2">
+                    <p className="text-sm">{note.content}</p>
+                    <p className="mt-1 text-xs text-muted">
+                      {note.authorEmail || note.authorId}
+                      {note.createdAt ? ` · ${formatStamp(note.createdAt)}` : ""}
+                    </p>
+                  </li>
+                ))}
+              </ul>
+              <form onSubmit={saveNote} className="no-print mt-4">
+                <label className="block text-sm font-medium" htmlFor="note">
+                  Yeni not
+                </label>
+                <textarea
+                  id="note"
+                  value={noteText}
+                  onChange={(event) => setNoteText(event.target.value)}
+                  className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
+                  rows={3}
+                />
+                {noteError ? (
+                  <p className="mt-2 text-sm text-danger" role="alert">
+                    {noteError}
+                  </p>
+                ) : null}
+                <button type="submit" className="btn-primary mt-3 disabled:opacity-60" disabled={savingNote}>
+                  {savingNote ? "Kaydediliyor" : "Notu kaydet"}
+                </button>
+              </form>
+            </div>
+          </div>
+        </div>
       </div>
 
       {roleDialog ? (
-        <div className="no-print fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
-          <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-lg" role="dialog">
+        <div className="no-print fixed inset-0 z-30 grid place-items-center bg-canvas/70 px-4">
+          <div className="panel w-full max-w-lg p-5" role="dialog" aria-modal="true">
             <h2 className="text-lg font-semibold">Rol düzeltmesini onayla</h2>
-            <p className="mt-3 text-sm text-slate-700">
+            <p className="mt-3 text-sm text-muted">
               {call.hasEvaluation
                 ? "Onay, mevcut değerlendirmeyi ve tüm değerlendirici kararlarını siler. Ses, transkript, korunan sorular ve genel notlar kalır. Ardından aynı transkript ile yeniden değerlendirme kuyruğa alınır."
                 : "Kayıtlı bir değerlendirme yok. Onay, seçilen rolleri kaydeder ve ilk değerlendirmeyi aynı transkript ile kuyruğa alır. Varsayılan rol veya puan üretilmez."}
             </p>
             <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-md border border-slate-300 px-3 py-2 text-sm"
-                onClick={() => setRoleDialog(false)}
-                disabled={savingRoles}
-              >
+              <button type="button" className="rounded-xl border border-line px-3 py-2 text-sm" onClick={() => setRoleDialog(false)} disabled={savingRoles}>
                 Vazgeç
               </button>
-              <button
-                type="button"
-                className="rounded-md bg-slate-900 px-3 py-2 text-sm text-white disabled:opacity-60"
-                onClick={confirmRoles}
-                disabled={savingRoles}
-              >
+              <button type="button" className="btn-primary disabled:opacity-60" onClick={confirmRoles} disabled={savingRoles}>
                 {savingRoles ? "Kaydediliyor" : "Onayla"}
               </button>
             </div>
@@ -1102,28 +1171,18 @@ export default function CallDetailPage() {
       ) : null}
 
       {deleteDialog ? (
-        <div className="no-print fixed inset-0 z-10 grid place-items-center bg-slate-900/40 px-4">
-          <div className="w-full max-w-lg rounded-lg bg-white p-5 shadow-lg" role="dialog">
+        <div className="no-print fixed inset-0 z-30 grid place-items-center bg-canvas/70 px-4">
+          <div className="panel w-full max-w-lg p-5" role="dialog" aria-modal="true">
             <h2 className="text-lg font-semibold">{call.callId} silinsin mi?</h2>
-            <p className="mt-3 text-sm text-slate-700">
-              Ses kaydı, transkript, korunan soru kopyası, değerlendirme, yanıt kararları ve notlar
-              kaldırılacak. Çağrıya erişim kapanacak ve çağrı performans hesabından çıkacak.
+            <p className="mt-3 text-sm text-muted">
+              Ses kaydı, transkript, korunan soru kopyası, değerlendirme, yanıt kararları ve notlar kaldırılacak. Çağrıya erişim
+              kapanacak ve çağrı performans hesabından çıkacak.
             </p>
             <div className="mt-4 flex justify-end gap-2">
-              <button
-                type="button"
-                className="rounded-md border border-slate-300 px-3 py-2 text-sm"
-                onClick={() => setDeleteDialog(false)}
-                disabled={deleting}
-              >
+              <button type="button" className="rounded-xl border border-line px-3 py-2 text-sm" onClick={() => setDeleteDialog(false)} disabled={deleting}>
                 Vazgeç
               </button>
-              <button
-                type="button"
-                className="rounded-md bg-red-700 px-3 py-2 text-sm text-white disabled:opacity-60"
-                onClick={confirmDelete}
-                disabled={deleting}
-              >
+              <button type="button" className="btn-danger disabled:opacity-60" onClick={confirmDelete} disabled={deleting}>
                 {deleting ? "Siliniyor" : "Sil"}
               </button>
             </div>

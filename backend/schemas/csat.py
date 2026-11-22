@@ -3,6 +3,7 @@ from pydantic import BaseModel
 
 class CsatPublicResponse(BaseModel):
     callId: str
+    callDate: str | None = None
 
 
 class CsatVoteWrite(BaseModel):

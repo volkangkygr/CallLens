@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { filterCalls, prioritizeCalls, representativeOptions } from "./callFilter.js";
+import { filterCalls, prioritizeCalls, representativeOptions, sortCalls, summarizeCalls } from "./callFilter.js";
 
 const calls = [
   {
@@ -76,6 +76,8 @@ test("boş sorgu elemez", () => {
 
 test("durum süzgeci tamamlanan, kuyruk ve uyumsuzluğu ayırır", () => {
   assert.deepEqual(ids(filterCalls(calls, { status: "completed" })), ["C-007", "C-012"]);
+  assert.deepEqual(ids(filterCalls(calls, { status: "final" })), ["C-007"]);
+  assert.deepEqual(ids(filterCalls(calls, { status: "review" })), ["C-010", "C-011", "C-012"]);
   assert.deepEqual(ids(filterCalls(calls, { status: "queue" })), ["C-008", "C-009"]);
   assert.deepEqual(ids(filterCalls(calls, { status: "roleReview" })), ["C-010"]);
   assert.deepEqual(ids(filterCalls(calls, { status: "failed" })), ["C-011"]);
@@ -147,9 +149,9 @@ test("öncelik sırası kritik ihlalden başarısız işleme doğrudur", () => {
       ["C-K", 1, "Kritik İhlal"],
       ["C-E", 2, "Eskalasyon Riski"],
       ["C-M", 3, "CSAT–Rubrik Çelişkisi"],
-      ["C-P", 4, "Geçici / Unresolved"],
-      ["C-R", 5, "Role Review"],
-      ["C-F", 6, "Failed"],
+      ["C-P", 4, "Geçici İnceleme"],
+      ["C-R", 5, "Rol İncelemesi"],
+      ["C-F", 6, "İşlem Başarısız"],
     ],
   );
   assert.equal(prioritizeCalls(priorityCalls).some((item) => item.call.callId === "C-OK"), false);
@@ -189,7 +191,7 @@ test("birden fazla bayrakta en yüksek öncelik kazanır ve eşitlikte tarih ile
     ["C-C", "C-A", "C-B", "C-E2", "C-D"],
   );
   assert.equal(ranked[0].reason, "Kritik İhlal");
-  assert.equal(ranked[3].reason, "Failed");
+  assert.equal(ranked[3].reason, "İşlem Başarısız");
   assert.deepEqual(mixed.map((call) => call.callId), snapshot);
   assert.equal(ranked[0].call, mixed[2]);
   assert.deepEqual(prioritizeCalls(mixed).map((item) => item.call.callId), ["C-C", "C-A", "C-B", "C-E2", "C-D"]);
@@ -205,4 +207,47 @@ test("temsilci seçenekleri kimliğe göre tekleşir ve ada göre sıralanır", 
   assert.equal(options[0].label, "Ayşe İstanbul (REP-1)");
   const same = representativeOptions([{ representativeId: "Ada", representativeName: "Ada" }]);
   assert.equal(same[0].label, "Ada");
+});
+
+test("yönetici özeti kesin, kritik ihlal ve inceleme bekleyeni ayırır", () => {
+  const summary = summarizeCalls([
+    ...priorityCalls,
+    { callId: "C-Q", processingStatus: "Pending", callDate: "2026-01-08" },
+  ]);
+  assert.deepEqual(summary, {
+    total: 8,
+    finalCount: 4,
+    knockoutCount: 1,
+    reviewCount: 3,
+  });
+  assert.deepEqual(summarizeCalls(null), { total: 0, finalCount: 0, knockoutCount: 0, reviewCount: 0 });
+  const snapshot = priorityCalls.map((call) => call.callId);
+  summarizeCalls(priorityCalls);
+  assert.deepEqual(priorityCalls.map((call) => call.callId), snapshot);
+});
+
+test("tarih, puan ve müşteri CSAT sıralaması boş değerleri sona alır", () => {
+  const rows = [
+    { callId: "C-B", callDate: "2026-02-01", currentScore: 40, csatScore: 2, csatCount: 1 },
+    { callId: "C-A", callDate: "2026-01-01", currentScore: 90, csatScore: 5, csatCount: 2 },
+    { callId: "C-C", callDate: "tarih-yok", currentScore: null, csatScore: 4, csatCount: 0 },
+  ];
+  const snapshot = rows.map((call) => call.callId);
+  assert.deepEqual(sortCalls(rows, { key: "date", direction: "asc" }).map((call) => call.callId), ["C-A", "C-B", "C-C"]);
+  assert.deepEqual(sortCalls(rows, { key: "date", direction: "desc" }).map((call) => call.callId), ["C-B", "C-A", "C-C"]);
+  assert.deepEqual(sortCalls(rows, { key: "score", direction: "asc" }).map((call) => call.callId), ["C-B", "C-A", "C-C"]);
+  assert.deepEqual(sortCalls(rows, { key: "csat", direction: "desc" }).map((call) => call.callId), ["C-A", "C-B", "C-C"]);
+  assert.deepEqual(sortCalls(rows, { key: "", direction: "asc" }).map((call) => call.callId), snapshot);
+  assert.deepEqual(rows.map((call) => call.callId), snapshot);
+  assert.equal(sortCalls(rows, { key: "score", direction: "desc" })[0], rows[1]);
+});
+
+test("ayrışma sıralaması rubrik ile CSAT farkının mutlak değerini kullanır", () => {
+  const rows = [
+    { callId: "C-1", currentScore: 90, csatScore: 1, csatCount: 1, csatMismatchFlag: true },
+    { callId: "C-2", currentScore: 20, csatScore: 5, csatCount: 1, csatMismatchFlag: true },
+    { callId: "C-3", currentScore: 80, csatScore: 4, csatCount: 1, csatMismatchFlag: false },
+  ];
+  assert.deepEqual(sortCalls(rows, { key: "gap", direction: "desc" }).map((call) => call.callId), ["C-2", "C-1", "C-3"]);
+  assert.deepEqual(sortCalls(rows, { key: "gap", direction: "asc" }).map((call) => call.callId), ["C-1", "C-2", "C-3"]);
 });

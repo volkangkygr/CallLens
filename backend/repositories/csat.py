@@ -1,3 +1,4 @@
+import re
 from secrets import token_urlsafe
 from uuid import uuid4
 
@@ -42,7 +43,10 @@ def issue_csat_token(company_id: str, call_id: str) -> str:
     return _issue(transaction)
 
 
-def public_call_id(token: str) -> str | None:
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def public_call_brief(token: str) -> dict | None:
     if not _token_ok(token):
         return None
     database = get_firestore()
@@ -62,7 +66,16 @@ def public_call_id(token: str) -> str | None:
         return None
     if call.get("csatToken") != token:
         return None
-    return call_id
+    raw_date = call.get("callDate")
+    call_date = raw_date if isinstance(raw_date, str) and _DATE.fullmatch(raw_date) else None
+    return {"callId": call_id, "callDate": call_date}
+
+
+def public_call_id(token: str) -> str | None:
+    brief = public_call_brief(token)
+    if brief is None:
+        return None
+    return brief["callId"]
 
 
 def submit_csat_vote(token: str, stars: int, comment: str | None) -> str:

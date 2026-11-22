@@ -1,17 +1,25 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { publicRequest } from "../api";
+import { Star } from "lucide-react";
+import { formatCallDate } from "../present";
 
-const STARS = [1, 2, 3, 4, 5];
+const STARS = [
+  [1, "Çok kötü"],
+  [2, "Kötü"],
+  [3, "Orta"],
+  [4, "İyi"],
+  [5, "Çok iyi"],
+];
 
 export default function PublicCsatPage() {
   const { token } = useParams();
-  const [callId, setCallId] = useState("");
+  const [ready, setReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const [score, setScore] = useState(0);
   const [comment, setComment] = useState("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [done, setDone] = useState(false);
+  const [callDate, setCallDate] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -22,12 +30,13 @@ export default function PublicCsatPage() {
         if (!active) {
           return;
         }
-        setCallId(body.callId || "");
+        setReady(true);
+        setCallDate(/^\d{4}-\d{2}-\d{2}$/.test(body?.callDate) ? body.callDate : "");
         setError("");
       })
       .catch((requestError) => {
         if (active) {
-          setCallId("");
+          setReady(false);
           setError(requestError.message || "Değerlendirme bağlantısı bulunamadı.");
         }
       })
@@ -44,7 +53,6 @@ export default function PublicCsatPage() {
   async function handleSubmit(event) {
     event.preventDefault();
     setError("");
-    setNotice("");
     if (score < 1) {
       setError("1 ile 5 arasında bir puan seçin.");
       return;
@@ -56,9 +64,7 @@ export default function PublicCsatPage() {
         token,
         body: { score, comment: comment.trim() || null },
       });
-      setNotice("Değerlendirmeniz alındı.");
-      setScore(0);
-      setComment("");
+      setDone(true);
     } catch (requestError) {
       setError(requestError.message || "Değerlendirme gönderilemedi.");
     } finally {
@@ -67,41 +73,39 @@ export default function PublicCsatPage() {
   }
 
   return (
-    <main className="min-h-screen bg-slate-100 px-4 py-8 text-slate-900">
-      <form
-        onSubmit={handleSubmit}
-        className="mx-auto w-full max-w-md rounded-xl bg-white p-6 shadow-sm"
-      >
-        <p className="text-sm font-medium text-slate-500">CallLens</p>
-        <h1 className="mt-2 text-2xl font-semibold">Çağrıyı değerlendirin</h1>
-        {loading ? <p className="mt-4 text-slate-600">Yükleniyor</p> : null}
-        {!loading && callId ? (
-          <p className="mt-2 text-sm text-slate-600">Çağrı {callId}</p>
-        ) : null}
-        {!loading && error && !callId ? (
-          <p className="mt-4 text-sm text-red-700" role="alert">
+    <main className="grid min-h-screen place-items-center px-4 py-8">
+      <section className="glass glass-card w-full max-w-md rounded-3xl p-6">
+        {done ? null : <p className="text-sm font-medium text-ink">CallLens</p>}
+        {loading ? <p className="mt-4 text-muted">Yükleniyor</p> : null}
+        {!loading && !ready ? (
+          <p className="mt-4 text-sm text-danger" role="alert">
             {error}
           </p>
         ) : null}
-        {!loading && callId ? (
-          <>
-            <p className="mt-6 text-sm font-medium">Puan</p>
-            <div className="mt-2 grid grid-cols-5 gap-2">
-              {STARS.map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={score === value}
-                  className={`h-14 rounded-lg text-lg font-semibold ${
-                    score === value
-                      ? "bg-slate-900 text-white"
-                      : "bg-slate-100 text-slate-800"
-                  }`}
-                  onClick={() => setScore(value)}
-                >
-                  {value}
-                </button>
-              ))}
+        {!loading && ready && done ? <p className="text-lg font-medium">Teşekkür ederiz, değerlendirmeniz alındı.</p> : null}
+        {!loading && ready && !done ? (
+          <form onSubmit={handleSubmit}>
+            <h1 className="mt-2">Görüşmenizi değerlendirin</h1>
+            {callDate ? <p className="mt-1 text-sm text-muted">{formatCallDate(callDate)}</p> : null}
+            <div className="mt-6 grid grid-cols-5 gap-2">
+              {STARS.map(([value, label]) => {
+                const selected = score >= value;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={score === value}
+                    aria-label={label}
+                    className={`flex min-h-14 flex-col items-center justify-center rounded-xl border ${
+                      score === value ? "border-transparent bg-accent text-accent-ink" : "border-line"
+                    }`}
+                    onClick={() => setScore(value)}
+                  >
+                    <Star size={28} aria-hidden="true" fill={selected ? "currentColor" : "none"} />
+                    <span className={`mt-1 text-[10px] ${score === value ? "text-accent-ink" : "text-muted"}`}>{label}</span>
+                  </button>
+                );
+              })}
             </div>
             <label className="mt-6 block text-sm font-medium" htmlFor="csat-comment">
               Yorum (isteğe bağlı)
@@ -112,28 +116,24 @@ export default function PublicCsatPage() {
               maxLength={200}
               rows={3}
               onChange={(event) => setComment(event.target.value)}
-              className="mt-1 w-full rounded-md border border-slate-300 px-3 py-2 text-base"
+              className="field mt-1 text-base"
             />
+            <p className="mt-1 text-xs text-muted">{comment.length}/200</p>
             {error ? (
-              <p className="mt-4 text-sm text-red-700" role="alert">
+              <p className="mt-4 text-sm text-danger" role="alert">
                 {error}
-              </p>
-            ) : null}
-            {notice ? (
-              <p className="mt-4 text-sm text-emerald-800" role="status">
-                {notice}
               </p>
             ) : null}
             <button
               type="submit"
               disabled={submitting}
-              className="mt-6 h-12 w-full rounded-md bg-slate-900 text-base font-medium text-white disabled:opacity-60"
+              className="btn-primary mt-6 h-12 w-full text-base"
             >
               {submitting ? "Gönderiliyor" : "Gönder"}
             </button>
-          </>
+          </form>
         ) : null}
-      </form>
+      </section>
     </main>
   );
 }
