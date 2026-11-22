@@ -12,7 +12,7 @@ import TalkStack from "../components/TalkStack";
 import TurnRail from "../components/TurnRail";
 import Waveform from "../components/Waveform";
 import { useReducedMotion } from "../motion";
-import { auditStatus, formatCallDate, formatScore, formatSeconds, formatShare, sameIdentity, speakerRoleName } from "../present";
+import { auditStatus, formatCallDate, formatScore, formatSeconds, formatShare, sameIdentity, speakerRoleName, uncertaintyBadgeLabel } from "../present";
 
 const ACTIVE_TICK_MS = 250;
 
@@ -898,6 +898,7 @@ export default function CallDetailPage() {
                 const rubric = call.questions.find((question) => question.questionId === item.questionId);
                 const forceOpen = item.uncertaintyFlag && !item.reviewerDecision;
                 const expanded = forceOpen || openItem === item.questionId;
+                const uncertaintyBadge = uncertaintyBadgeLabel(item.uncertaintyCode);
                 return (
                   <li
                     key={item.questionId}
@@ -913,6 +914,7 @@ export default function CallDetailPage() {
                       <p className="mt-1 text-xs text-muted">
                         {item.questionId} / v{item.questionVersion}
                         {rubric?.knockout ? <span className="ml-2 text-danger">Zorunlu</span> : null}
+                        {uncertaintyBadge ? <span className="ml-2 text-warning">{uncertaintyBadge}</span> : null}
                         {changed ? <span className="ml-2">Düzeltildi</span> : null}
                       </p>
                     </button>

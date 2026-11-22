@@ -145,6 +145,66 @@ class ResetTests(unittest.TestCase):
         self.assertFalse(csat_mismatch(90, call["csatScore"], call["csatCount"]))
 
 
+class PublicBriefTests(unittest.TestCase):
+    def test_public_brief_accepts_iso_call_date_only(self):
+        from unittest.mock import MagicMock, patch
+
+        from repositories import csat as csat_repo
+
+        link = MagicMock()
+        link.exists = True
+        link.to_dict.return_value = {"companyId": "sirket-a", "callId": "C-001"}
+        call_snap = MagicMock()
+        call_snap.exists = True
+        call_snap.to_dict.return_value = {
+            "companyId": "sirket-a",
+            "processingStatus": "Completed",
+            "csatToken": "tok-1",
+            "callDate": "2026-11-19",
+        }
+        link_ref = MagicMock()
+        link_ref.get.return_value = link
+        call_ref = MagicMock()
+        call_ref.get.return_value = call_snap
+        with (
+            patch.object(csat_repo, "_token_ok", return_value=True),
+            patch.object(csat_repo, "get_firestore", return_value=MagicMock()),
+            patch.object(csat_repo, "_link_ref", return_value=link_ref),
+            patch.object(csat_repo, "_call_ref", return_value=call_ref),
+        ):
+            brief = csat_repo.public_call_brief("tok-1")
+        self.assertEqual(brief, {"callId": "C-001", "callDate": "2026-11-19"})
+
+    def test_public_brief_rejects_non_iso_call_date(self):
+        from unittest.mock import MagicMock, patch
+
+        from repositories import csat as csat_repo
+
+        link = MagicMock()
+        link.exists = True
+        link.to_dict.return_value = {"companyId": "sirket-a", "callId": "C-001"}
+        call_snap = MagicMock()
+        call_snap.exists = True
+        call_snap.to_dict.return_value = {
+            "companyId": "sirket-a",
+            "processingStatus": "Completed",
+            "csatToken": "tok-1",
+            "callDate": "19/11/2026",
+        }
+        link_ref = MagicMock()
+        link_ref.get.return_value = link
+        call_ref = MagicMock()
+        call_ref.get.return_value = call_snap
+        with (
+            patch.object(csat_repo, "_token_ok", return_value=True),
+            patch.object(csat_repo, "get_firestore", return_value=MagicMock()),
+            patch.object(csat_repo, "_link_ref", return_value=link_ref),
+            patch.object(csat_repo, "_call_ref", return_value=call_ref),
+        ):
+            brief = csat_repo.public_call_brief("tok-1")
+        self.assertEqual(brief, {"callId": "C-001", "callDate": None})
+
+
 class RateLimitTests(unittest.TestCase):
     def test_sixth_attempt_inside_the_window_is_refused(self):
         store: dict[str, list[float]] = {}

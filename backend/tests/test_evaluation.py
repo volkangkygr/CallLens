@@ -235,13 +235,36 @@ class ModelOutputTests(unittest.TestCase):
             long_text[:240],
         )
 
-    def test_unknown_segment_id_is_rejected(self):
+    def test_unknown_segment_id_becomes_unresolved(self):
         payload = model([("S-001", "Yes")])
         payload.items[0].evidence[0].segmentId = "SEG-404"
-        with self.assertRaises(EvaluationRejected) as caught:
-            assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
-        self.assertEqual(caught.exception.error_type, "ModelOutput")
-        self.assertEqual(caught.exception.error_detail, "evidence")
+        assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        self.assertEqual(assessment.kind, "ready")
+        item = assessment.evaluation.items[0]
+        self.assertEqual(item.ai_answer, "Unresolved")
+        self.assertEqual(item.uncertainty_code, "evidence_invalid")
+        self.assertTrue(item.uncertainty_flag)
+
+    def test_yes_without_evidence_becomes_unresolved(self):
+        payload = model([("S-001", "Yes")])
+        payload.items[0].evidence = []
+        assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        item = assessment.evaluation.items[0]
+        self.assertEqual(item.ai_answer, "Unresolved")
+        self.assertEqual(item.uncertainty_code, "evidence_missing")
+        self.assertEqual(assessment.evaluation.status, "Provisional")
+
+    def test_all_evidence_invalid_completes_provisional_without_score(self):
+        answers = [(f"S-00{index}", "Yes") for index in range(1, 6)]
+        payload = model(answers)
+        for item in payload.items:
+            item.evidence[0].segmentId = "SEG-404"
+        assessment = assess_model_output(payload, SEGMENTS, QUESTIONS)
+        self.assertEqual(assessment.kind, "ready")
+        prepared = assessment.evaluation
+        self.assertEqual(prepared.status, "Provisional")
+        self.assertIsNone(prepared.current_score)
+        self.assertIsNone(prepared.original_score)
 
     def test_quote_with_collapsed_whitespace_uses_the_transcript_slice(self):
         payload = model([("S-001", "Yes")])
@@ -791,24 +814,15 @@ class ModelOutputTests(unittest.TestCase):
         prompt = build_prompt(segments, [QUESTIONS[0]])
         self.assertIn("Fazla konuşmacı Customer olur", prompt)
 
-    def test_invalid_segment_id_is_retried_once_with_a_corrective_prompt(self):
+    def test_invalid_segment_id_does_not_retry_gemini(self):
         bad = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
         bad.items[0].evidence[0].segmentId = "SEG-404"
-        good = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
         prompt = build_prompt(SEGMENTS, QUESTIONS, corrective=True)
         self.assertIn(
             "tam bir Representative ve en az bir Customer",
             prompt,
         )
-        self.assertIn("evidence.segmentId yalnızca yukarıdaki segment kimliklerinden biri olsun.", prompt)
-        self.assertIn("evidence.quote ilgili segment metninin birebir alt dizisi olsun.", prompt)
-        confirmed = build_prompt(
-            SEGMENTS,
-            QUESTIONS,
-            {"SPEAKER_00": "Customer", "SPEAKER_01": "Representative"},
-            corrective=True,
-        )
-        self.assertIn("Onaylı rol varsa onu değiştirme.", confirmed)
+        self.assertIn("Transkript ASR çıktısıdır", build_prompt(SEGMENTS, QUESTIONS))
         work = TaskWork(
             task_id="task-c007",
             company_id="sirket-a",
@@ -820,7 +834,7 @@ class ModelOutputTests(unittest.TestCase):
         )
         with (
             patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
-            patch("services.evaluation.request_model_evaluation", side_effect=[bad, good]) as request,
+            patch("services.evaluation.request_model_evaluation", return_value=bad) as request,
             patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
             patch("services.evaluation.fail_evaluation") as fail,
             patch("services.evaluation.settings") as settings,
@@ -828,19 +842,14 @@ class ModelOutputTests(unittest.TestCase):
             settings.gemini_api_key = "test-key"
             settings.gemini_model = "gemini-3.5-flash"
             process_evaluation(work)
-        self.assertEqual(request.call_count, 2)
-        self.assertEqual(
-            request.call_args_list[0].args,
-            (SEGMENTS, QUESTIONS, "test-key", "gemini-3.5-flash", None),
-        )
-        self.assertEqual(request.call_args_list[0].kwargs, {})
-        self.assertEqual(request.call_args_list[1].kwargs, {"corrective": True})
+        request.assert_called_once()
         fail.assert_not_called()
         save.assert_called_once()
 
-    def test_second_invalid_segment_id_fails_the_call(self):
+    def test_invalid_segment_id_on_single_question_still_completes(self):
         bad = model([(f"S-00{index}", "Yes") for index in range(1, 6)])
-        bad.items[0].evidence[0].segmentId = "SEG-404"
+        for item in bad.items:
+            item.evidence[0].segmentId = "SEG-404"
         work = TaskWork(
             task_id="task-c007b",
             company_id="sirket-a",
@@ -852,19 +861,17 @@ class ModelOutputTests(unittest.TestCase):
         )
         with (
             patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
-            patch("services.evaluation.request_model_evaluation", side_effect=[bad, bad]) as request,
-            patch("services.evaluation.save_completed_evaluation") as save,
+            patch("services.evaluation.request_model_evaluation", return_value=bad) as request,
+            patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
             patch("services.evaluation.fail_evaluation", return_value="failed") as fail,
             patch("services.evaluation.settings") as settings,
         ):
             settings.gemini_api_key = "test-key"
             settings.gemini_model = "gemini-3.5-flash"
             process_evaluation(work)
-        self.assertEqual(request.call_count, 2)
-        self.assertTrue(request.call_args_list[1].kwargs.get("corrective"))
-        save.assert_not_called()
-        fail.assert_called_once()
-        self.assertEqual(fail.call_args.args[1], "evaluation_failed")
+        request.assert_called_once()
+        save.assert_called_once()
+        fail.assert_not_called()
 
     def test_timeout_rejection_is_not_retried(self):
         work = TaskWork(

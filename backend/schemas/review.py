@@ -32,6 +32,7 @@ class EvaluationItemResponse(BaseModel):
     explanation: str
     evidence: list[EvidenceResponse]
     uncertaintyFlag: bool
+    uncertaintyCode: str | None = None
     reviewReason: str | None = None
     reviewerDecision: Literal["Yes", "No"] | None = None
     decidedBy: str | None = None

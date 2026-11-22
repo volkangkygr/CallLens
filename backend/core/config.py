@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     gemini_model: str = "gemini-3.5-flash"
     gemini_timeout_seconds: int = 90
     hf_token: str = ""
+    address_question_ids: str = "S-003"
 
     def service_account_file(self) -> Path:
         path = Path(self.firebase_service_account_path)
@@ -27,6 +28,14 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+def address_question_ids() -> frozenset[str]:
+    raw = settings.address_question_ids.strip()
+    if not raw:
+        return frozenset()
+    parts = {item.strip() for item in raw.split(",") if item.strip()}
+    return frozenset(parts)
 
 # ASR bütçesi kodda kalır; ortam değişkeniyle değişmez.
 # Apple Silicon mlx-whisper. fp16 turbo tepe RSS 2500 MB'ı aşarsa q4'e inilir.

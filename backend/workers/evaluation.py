@@ -6,6 +6,7 @@ from pydantic import Field, ValidationError
 from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem, QuestionResult
 from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, settings
 from core.pipeline_log import log_stage
+from services.address_conflict import apply_address_conflicts
 from services.review_rules import speaker_count_allowed, valid_role_map
 from services.scoring import (
     KnockoutItem,
@@ -93,6 +94,9 @@ def build_prompt(
             "Sayısal puan üretme.",
             "sentiment değerini positive, neutral, negative veya angry olarak yaz.",
             "escalationRisk hakaret, iptal tehdidi veya aşırı öfke varsa true, yoksa false olsun.",
+            "Transkript ASR çıktısıdır; özel isim ve telaffuzlarda yazım kayması olabilir.",
+            "Yalnızca yazım tutarsızlığından saygısızlık veya yanlış hitap çıkarma.",
+            "Ton ve telaffuz için açık kanıt yoksa emin değilsen Unresolved ver.",
         ]
     )
     if len(questions) >= _COMPACT_QUESTION_COUNT:
@@ -528,6 +532,7 @@ def assess_model_output(
     if roles is None:
         return Assessment("role_review", None)
     items = _items(model, segments, questions)
+    items = apply_address_conflicts(items, segments, roles)
     scored = tuple(
         ScoredItem(item.ai_answer, None, item.uncertainty_flag) for item in items
     )
@@ -698,19 +703,32 @@ def _items(
         reason = item.reviewReason.strip()
         if flagged and not reason:
             reason = "İnceleme gerekli."
-        evidence = _evidence(item.evidence, texts)
-        if item.aiAnswer in {"Yes", "No"} and not evidence:
-            raise EvaluationRejected("evaluation_failed", "ModelOutput", "evidence")
+        ai_answer = item.aiAnswer
+        uncertainty_code: str | None = None
+        evidence: tuple[tuple[str, str], ...]
+        if ai_answer in {"Yes", "No"}:
+            pairs, evidence_code = _evidence_pairs(item.evidence, texts)
+            if evidence_code is not None:
+                ai_answer = "Unresolved"
+                flagged = True
+                uncertainty_code = evidence_code
+                reason = _EVIDENCE_REASONS[evidence_code]
+                evidence = ()
+            else:
+                evidence = tuple(pairs)
+        else:
+            evidence = _optional_evidence(item.evidence, texts)
         question = expected[question_id]
         prepared.append(
             PreparedItem(
                 question_id=question_id,
                 question_version=question["version"],
-                ai_answer=item.aiAnswer,
+                ai_answer=ai_answer,
                 explanation=explanation,
-                evidence=tuple(evidence),
+                evidence=evidence,
                 uncertainty_flag=flagged,
                 review_reason=reason if flagged else None,
+                uncertainty_code=uncertainty_code,
             )
         )
     if seen != set(expected):
@@ -735,18 +753,38 @@ def _verbatim_quote(quote: str, text: str) -> str | None:
     return None
 
 
-def _evidence(quotes, texts: dict[str, str]) -> list[tuple[str, str]]:
+_EVIDENCE_REASONS = {
+    "evidence_missing": "Geçerli kanıt bulunamadı.",
+    "evidence_invalid": "Kanıt segment kimliği geçersiz.",
+}
+
+
+def _evidence_pairs(
+    quotes,
+    texts: dict[str, str],
+) -> tuple[list[tuple[str, str]], str | None]:
+    if not quotes:
+        return [], "evidence_missing"
     evidence: list[tuple[str, str]] = []
     for quote in quotes:
         segment_id = quote.segmentId.strip()
         text = texts.get(segment_id)
         if text is None:
-            raise EvaluationRejected("evaluation_failed", "ModelOutput", "evidence")
+            return [], "evidence_invalid"
         copied = " ".join(quote.quote.split())
         matched = _verbatim_quote(copied, text) if copied else None
         if matched is None:
             matched = text[:240]
         if not matched.strip():
-            raise EvaluationRejected("evaluation_failed", "ModelOutput", "evidence")
+            return [], "evidence_invalid"
         evidence.append((segment_id, matched))
-    return evidence
+    return evidence, None
+
+
+def _optional_evidence(quotes, texts: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    if not quotes:
+        return ()
+    pairs, code = _evidence_pairs(quotes, texts)
+    if code is not None:
+        return ()
+    return tuple(pairs)

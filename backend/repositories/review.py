@@ -457,6 +457,24 @@ def _ordered_ids(questions: list[str], items: dict[str, dict]) -> list[str]:
     return ordered
 
 
+_ALLOWED_UNCERTAINTY_CODES = frozenset(
+    {
+        "evidence_missing",
+        "evidence_invalid",
+        "asr_name_conflict",
+    }
+)
+
+
+def _uncertainty_code(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    if cleaned in _ALLOWED_UNCERTAINTY_CODES:
+        return cleaned
+    return None
+
+
 def _decision(value: object) -> str | None:
     if value in {"Yes", "No"}:
         return str(value)
@@ -508,6 +526,7 @@ def _load_evaluation(call_ref, revision: int) -> dict:
                 "explanation": explanation if isinstance(explanation, str) else "",
                 "evidence": evidence,
                 "uncertaintyFlag": item.get("uncertaintyFlag") is True,
+                "uncertaintyCode": _uncertainty_code(item.get("uncertaintyCode")),
                 "reviewReason": reason if isinstance(reason, str) and reason else None,
                 "reviewerDecision": _decision(item.get("reviewerDecision")),
                 "decidedBy": item.get("decidedBy") if isinstance(item.get("decidedBy"), str) else None,

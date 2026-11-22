@@ -129,6 +129,7 @@ def save_completed_evaluation(
                         for segment_id, quote in item.evidence
                     ],
                     "uncertaintyFlag": item.uncertainty_flag,
+                    "uncertaintyCode": item.uncertainty_code,
                     "reviewReason": item.review_reason,
                     "reviewerDecision": None,
                     "decidedBy": None,

@@ -359,6 +359,13 @@ export function auditStatus(call) {
   return { label: "Değerlendirme Bekleniyor", tone: "muted" };
 }
 
+export function uncertaintyBadgeLabel(code) {
+  if (code === "asr_name_conflict") {
+    return "ASR isim çakışması";
+  }
+  return "";
+}
+
 export function speakerRoleName(label, roles, labels) {
   const list = Array.isArray(labels) ? labels : [];
   const role = roles?.[label];

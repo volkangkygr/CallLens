@@ -19,6 +19,7 @@ import {
   signalLabels,
   signalLayers,
   speakerRoleName,
+  uncertaintyBadgeLabel,
   targetGapSentence,
 } from "./present.js";
 
@@ -95,6 +96,11 @@ test("kritik ihlal ve eskalasyon riski gergin etiketin önünde kalır", () => {
   }).map((row) => row.label);
   assert.deepEqual(labels, ["Kritik İhlal", "Eskalasyon Riski"]);
   assert.equal(labels.includes("Öfkeli"), false);
+});
+
+test("belirsizlik kodu rozet metnini üretir", () => {
+  assert.equal(uncertaintyBadgeLabel("asr_name_conflict"), "ASR isim çakışması");
+  assert.equal(uncertaintyBadgeLabel("evidence_invalid"), "");
 });
 
 test("konuşma özeti ham etiketi çözümlenmiş role çevirir", () => {

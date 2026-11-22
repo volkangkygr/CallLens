@@ -55,6 +55,7 @@ class PreparedItem(NamedTuple):
     evidence: tuple[tuple[str, str], ...]
     uncertainty_flag: bool
     review_reason: str | None
+    uncertainty_code: str | None = None
 
 
 class PreparedEvaluation(NamedTuple):

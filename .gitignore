@@ -231,3 +231,6 @@ serviceAccountKey.json
 
 # Local call recordings (Spark-plan deviation from SDD Cloud Storage; NFR-13)
 backend/storage/
+
+# Faz 19 baseline backups (transcripts and rubric; no audio)
+backend/benchmark/*.json
