@@ -348,7 +348,14 @@ class ModelOutputTests(unittest.TestCase):
             settings.gemini_api_key = "test-key"
             settings.gemini_model = "gemini-3.5-flash"
             process_evaluation(work)
-        request.assert_called_once_with(SEGMENTS, QUESTIONS, "test-key", "gemini-3.5-flash", confirmed)
+        request.assert_called_once_with(
+            SEGMENTS,
+            QUESTIONS,
+            "test-key",
+            "gemini-3.5-flash",
+            confirmed,
+            call_id="C-003",
+        )
         role_review.assert_not_called()
         save.assert_called_once()
         prepared = save.call_args.args[1]
@@ -437,21 +444,43 @@ class ModelOutputTests(unittest.TestCase):
         self.assertNotIn(" ", schema_detail)
 
     def test_gemini_client_uses_configured_timeout_and_short_retries(self):
-        self.assertEqual(Settings.model_fields["gemini_timeout_seconds"].default, 90)
+        self.assertEqual(Settings.model_fields["gemini_timeout_seconds"].default, 120)
         questions = QUESTIONS + [
             {"questionId": "S-006", "text": "Temsilci bekletmeden devam etti mi?", "version": 1}
         ]
+        payload = model([("S-001", "Yes")])
+        seen: list[dict] = []
+
+        def generate_content(**kwargs):
+            seen.append(kwargs)
+            if len(seen) == 1:
+                raise TimeoutError("timed out")
+
+            class Response:
+                parsed = payload
+                text = None
+
+            return Response()
+
         with (
             patch("google.genai.Client") as client,
             patch("workers.evaluation.settings") as settings,
         ):
-            settings.gemini_timeout_seconds = 90
+            settings.gemini_timeout_seconds = 120
             settings.gemini_api_key = ""
-            client.return_value.models.generate_content.side_effect = TimeoutError("timed out")
-            with self.assertRaises(EvaluationRejected) as caught:
-                request_model_evaluation(SEGMENTS, questions, "secret-key", "gemini-3.5-flash")
+            client.return_value.models.generate_content.side_effect = generate_content
+            result = request_model_evaluation(
+                SEGMENTS,
+                questions,
+                "secret-key",
+                "gemini-3.5-flash",
+            )
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0]["model"], "gemini-3.5-flash")
+        self.assertEqual(seen[1]["model"], GEMINI_MODEL_FALLBACKS[0])
         http_options = client.call_args.kwargs["http_options"]
-        self.assertEqual(http_options.timeout, 90_000)
+        self.assertEqual(http_options.timeout, 120_000)
         self.assertEqual(http_options.retry_options.attempts, 3)
         self.assertEqual(http_options.retry_options.initial_delay, 0.5)
         self.assertEqual(http_options.retry_options.max_delay, 2.0)
@@ -468,10 +497,76 @@ class ModelOutputTests(unittest.TestCase):
         self.assertEqual(thinking.thinking_level, "LOW")
         self.assertIsNone(thinking.thinking_budget)
         self.assertIsNone(thinking.include_thoughts)
-        self.assertEqual(caught.exception.category, "evaluation_failed")
-        self.assertEqual(caught.exception.error_type, "TimeoutError")
+
+    def test_gemini_log_line_records_model_attempt_and_outcome(self):
+        questions = [QUESTIONS[0]]
+        payload = model([("S-001", "Yes")])
+
+        def generate_content(**kwargs):
+            if kwargs["model"] == "gemini-3.5-flash":
+                raise TimeoutError("timed out")
+
+            class Response:
+                parsed = payload
+                text = None
+
+            return Response()
+
+        logged: list[dict] = []
+
+        def capture(call_id: str, **fields):
+            logged.append({"callId": call_id, **fields})
+
+        with (
+            patch("google.genai.Client") as client,
+            patch("workers.evaluation.settings") as settings,
+            patch("workers.evaluation.log_gemini_attempt", side_effect=capture),
+        ):
+            settings.gemini_timeout_seconds = 120
+            settings.gemini_api_key = ""
+            client.return_value.models.generate_content.side_effect = generate_content
+            request_model_evaluation(
+                SEGMENTS,
+                questions,
+                "secret-key",
+                "gemini-3.5-flash",
+                call_id="C-LOG",
+            )
+        self.assertEqual(len(logged), 2)
+        self.assertEqual(logged[0]["callId"], "C-LOG")
+        self.assertEqual(logged[0]["model"], "gemini-3.5-flash")
+        self.assertEqual(logged[0]["attempt"], 1)
+        self.assertEqual(logged[0]["outcome"], "timeout")
+        self.assertEqual(logged[1]["attempt"], 2)
+        self.assertEqual(logged[1]["model"], GEMINI_MODEL_FALLBACKS[0])
+        self.assertEqual(logged[1]["outcome"], "ok")
+        self.assertIn("duration_ms", logged[0])
+
+    def test_timeout_exhausts_model_chain_then_fails(self):
+        questions = [QUESTIONS[0]]
+        seen: list[dict] = []
+
+        def generate_content(**kwargs):
+            seen.append(kwargs)
+            raise TimeoutError("timed out")
+
+        with (
+            patch("google.genai.Client") as client,
+            patch("workers.evaluation.settings") as settings,
+        ):
+            settings.gemini_timeout_seconds = 120
+            settings.gemini_api_key = ""
+            client.return_value.models.generate_content.side_effect = generate_content
+            with self.assertRaises(EvaluationRejected) as caught:
+                request_model_evaluation(
+                    SEGMENTS,
+                    questions,
+                    "secret-key",
+                    "gemini-3.5-flash",
+                )
+        expected_calls = 1 + len(GEMINI_MODEL_FALLBACKS)
+        self.assertEqual(len(seen), expected_calls)
         self.assertEqual(caught.exception.error_detail, "timeout")
-        self.assertNotIn("secret-key", caught.exception.error_detail)
 
     def test_evaluation_failed_log_names_the_exception_without_the_transcript(self):
         work = TaskWork(
@@ -823,6 +918,8 @@ class ModelOutputTests(unittest.TestCase):
             prompt,
         )
         self.assertIn("Transkript ASR çıktısıdır", build_prompt(SEGMENTS, QUESTIONS))
+        self.assertIn("Yes yanıtında en az bir gerçek segmentId zorunludur", build_prompt(SEGMENTS, QUESTIONS))
+        self.assertIn("Yokluk kaynaklı No", build_prompt(SEGMENTS, QUESTIONS))
         work = TaskWork(
             task_id="task-c007",
             company_id="sirket-a",

@@ -12,7 +12,7 @@ gerekirse bu içerik referans alınır.
 içine ekleyin:
 
 ```bash
-ADDRESS_QUESTION_IDS=S-003
+ADDRESS_QUESTION_IDS=S-001,S-003
 ```
 
 Firestore’da S-003 metni farklıysa veya ek sorular varsa virgülle genişletin

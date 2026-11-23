@@ -788,5 +788,61 @@ class UniversalSpeechGuardTests(unittest.TestCase):
             self.assertNotIn(name, prompt)
 
 
+class SanitizeSegmentTextTests(unittest.TestCase):
+    def test_mixed_case_loops_collapse_to_three(self):
+        text = "Hayır," + " hayır," * 110
+        self.assertEqual(speech.sanitize_segment_text(text), "Hayır, hayır, hayır,")
+
+    def test_four_repeats_stay(self):
+        text = "evet evet evet evet"
+        self.assertEqual(speech.sanitize_segment_text(text), text)
+
+    def test_five_repeats_collapse(self):
+        text = "evet evet evet evet evet"
+        self.assertEqual(speech.sanitize_segment_text(text), "evet evet evet")
+
+    def test_alternating_words_stay(self):
+        text = "evet hayır evet hayır evet hayır evet hayır evet"
+        self.assertEqual(speech.sanitize_segment_text(text), text)
+
+    def test_turkish_casefold_treats_variants_as_one(self):
+        text = "İyi " + "iyi " * 10
+        self.assertEqual(speech.sanitize_segment_text(text.strip()), "İyi iyi iyi")
+
+    def test_empty_and_single_word(self):
+        self.assertEqual(speech.sanitize_segment_text(""), "")
+        self.assertEqual(speech.sanitize_segment_text("  merhaba  "), "merhaba")
+
+    def test_storage_sanitizes_before_save_shape(self):
+        raw = " ".join(["bu,"] * 20)
+        segments = speech.sanitize_segments_for_storage(
+            [
+                {
+                    "segmentId": "SEG-001",
+                    "order": 1,
+                    "speakerLabel": "SPEAKER_00",
+                    "text": raw,
+                    "startTime": 0.0,
+                    "endTime": 1.0,
+                }
+            ]
+        )
+        self.assertEqual(segments[0]["text"], "bu, bu, bu,")
+        self.assertEqual(segments[0]["startTime"], 0.0)
+
+    def test_clip_packaging_uses_sanitized_text(self):
+        pieces = [
+            {
+                "speaker": "SPEAKER_00",
+                "start": 0.0,
+                "end": 1.0,
+                "text": " ".join(["hayır,"] * 12),
+            }
+        ]
+        packed = speech._segments_from_clips(pieces)
+        stored = speech.sanitize_segments_for_storage(packed)
+        self.assertEqual(stored[0]["text"], "hayır, hayır, hayır,")
+
+
 if __name__ == "__main__":
     unittest.main()

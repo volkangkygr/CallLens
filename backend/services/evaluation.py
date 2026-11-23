@@ -94,6 +94,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
                     model,
                     locked_roles,
                     corrective=True,
+                    call_id=work.call_id,
                 )
             else:
                 model_output = request_model_evaluation(
@@ -102,6 +103,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
                     api_key,
                     model,
                     locked_roles,
+                    call_id=work.call_id,
                 )
             assessment = assess_model_output(
                 model_output,

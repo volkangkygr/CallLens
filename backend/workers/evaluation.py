@@ -1,11 +1,12 @@
 import re
+import time
 from typing import NamedTuple
 
 from pydantic import Field, ValidationError
 
 from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem, QuestionResult
 from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, settings
-from core.pipeline_log import log_stage
+from core.pipeline_log import log_gemini_attempt, log_stage
 from services.address_conflict import apply_address_conflicts
 from services.review_rules import speaker_count_allowed, valid_role_map
 from services.scoring import (
@@ -18,7 +19,7 @@ from services.scoring import (
 )
 
 _COMPACT_QUESTION_COUNT = 6
-_DEFAULT_TIMEOUT_SECONDS = 90
+_DEFAULT_TIMEOUT_SECONDS = 120
 _RETRY_ATTEMPTS = 3
 _RETRY_INITIAL_DELAY_SECONDS = 0.5
 _RETRY_MAX_DELAY_SECONDS = 2.0
@@ -90,6 +91,12 @@ def build_prompt(
             ),
             "reviewReason Türkçe olsun.",
             "evidence.quote, ilgili segment metninin birebir alt dizisi olsun.",
+            "Yes yanıtında en az bir gerçek segmentId zorunludur; geçerli kanıt olmadan Yes verme.",
+            (
+                "Yokluk kaynaklı No (yapmadı, sormadı, sunmadı) için görüşmenin ilgili kısmındaki "
+                "(açılış, kapanış veya işlem anı) en yakın gerçek segmentId kullanılsın; "
+                "uygun segment yoksa Unresolved ver, segment uydurma."
+            ),
             "Dayanak yoksa Unresolved ver ve evidence boş bırak.",
             "Sayısal puan üretme.",
             "sentiment değerini positive, neutral, negative veya angry olarak yaz.",
@@ -139,6 +146,7 @@ def request_model_evaluation(
     model: str,
     confirmed_roles: dict[str, str] | None = None,
     corrective: bool = False,
+    call_id: str | None = None,
 ) -> ModelEvaluation:
     from google import genai
     from google.genai import types
@@ -160,28 +168,84 @@ def request_model_evaluation(
     prompt = build_prompt(segments, questions, confirmed_roles, corrective)
     schema = _response_model(len(questions))
     try:
-        return _complete_model_evaluation(client, model, prompt, schema)
-    except EvaluationRejected:
-        raise
-    except Exception as error:
-        return _try_fallback_models(client, model, prompt, schema, error)
-
-
-def _complete_model_evaluation(client, model: str, prompt: str, schema) -> ModelEvaluation:
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=_generation_config(model, schema),
-    )
-    try:
-        return coerce_model_evaluation(
-            getattr(response, "parsed", None),
-            getattr(response, "text", None),
+        return _complete_model_evaluation(
+            client,
+            model,
+            prompt,
+            schema,
+            call_id=call_id,
+            attempt=1,
         )
     except EvaluationRejected:
         raise
     except Exception as error:
-        raise _rejected(error) from None
+        return _try_fallback_models(
+            client,
+            model,
+            prompt,
+            schema,
+            error,
+            call_id=call_id,
+            attempt=2,
+        )
+
+
+def _complete_model_evaluation(
+    client,
+    model: str,
+    prompt: str,
+    schema,
+    *,
+    call_id: str | None = None,
+    attempt: int = 1,
+) -> ModelEvaluation:
+    started = time.perf_counter()
+    outcome = "reject"
+    try:
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=_generation_config(model, schema),
+            )
+        except Exception as error:
+            outcome = _gemini_outcome(error)
+            raise error
+        try:
+            parsed = coerce_model_evaluation(
+                getattr(response, "parsed", None),
+                getattr(response, "text", None),
+            )
+            outcome = "ok"
+            return parsed
+        except EvaluationRejected:
+            outcome = "reject"
+            raise
+        except Exception as error:
+            outcome = "reject"
+            raise _rejected(error) from None
+    finally:
+        if call_id:
+            log_gemini_attempt(
+                call_id,
+                model=model,
+                attempt=attempt,
+                duration_ms=_duration_ms_since(started),
+                outcome=outcome,
+            )
+
+
+def _duration_ms_since(started: float) -> int:
+    return int((time.perf_counter() - started) * 1000)
+
+
+def _gemini_outcome(error: BaseException) -> str:
+    if _is_timeout(error):
+        return "timeout"
+    code = getattr(error, "code", None)
+    if isinstance(code, int) and not isinstance(code, bool) and 100 <= code <= 599:
+        return f"http_{code}"
+    return "reject"
 
 
 def _generation_config(model: str, schema):
@@ -201,7 +265,13 @@ def _generation_config(model: str, schema):
     )
 
 
-def generate_json(prompt: str, schema: type, api_key: str, model: str):
+def generate_json(
+    prompt: str,
+    schema: type,
+    api_key: str,
+    model: str,
+    call_id: str | None = None,
+):
     from google import genai
     from google.genai import types
 
@@ -220,62 +290,142 @@ def generate_json(prompt: str, schema: type, api_key: str, model: str):
         ),
     )
     try:
-        return _complete_schema(client, model, prompt, schema)
+        return _complete_schema(
+            client,
+            model,
+            prompt,
+            schema,
+            call_id=call_id,
+            attempt=1,
+        )
     except EvaluationRejected:
         raise
     except Exception as error:
-        return _try_fallback_schema(client, model, prompt, schema, error)
+        return _try_fallback_schema(
+            client,
+            model,
+            prompt,
+            schema,
+            error,
+            call_id=call_id,
+            attempt=2,
+        )
 
 
-def _complete_schema(client, model: str, prompt: str, schema):
-    response = client.models.generate_content(
-        model=model,
-        contents=prompt,
-        config=_generation_config(model, schema),
-    )
-    parsed = getattr(response, "parsed", None)
-    text = getattr(response, "text", None)
+def _complete_schema(
+    client,
+    model: str,
+    prompt: str,
+    schema,
+    *,
+    call_id: str | None = None,
+    attempt: int = 1,
+):
+    started = time.perf_counter()
+    outcome = "reject"
     try:
-        if isinstance(parsed, schema):
-            return parsed
-        if isinstance(parsed, dict):
-            return schema.model_validate(parsed)
-        if isinstance(text, str) and text.strip():
-            return schema.model_validate_json(text)
-    except ValidationError as error:
-        raise _rejected(error) from None
-    raise EvaluationRejected("evaluation_failed", "ModelOutput", "schema_missing")
+        try:
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=_generation_config(model, schema),
+            )
+        except Exception as error:
+            outcome = _gemini_outcome(error)
+            raise error
+        parsed = getattr(response, "parsed", None)
+        text = getattr(response, "text", None)
+        try:
+            if isinstance(parsed, schema):
+                outcome = "ok"
+                return parsed
+            if isinstance(parsed, dict):
+                outcome = "ok"
+                return schema.model_validate(parsed)
+            if isinstance(text, str) and text.strip():
+                outcome = "ok"
+                return schema.model_validate_json(text)
+        except ValidationError as error:
+            outcome = "reject"
+            raise _rejected(error) from None
+        outcome = "reject"
+        raise EvaluationRejected("evaluation_failed", "ModelOutput", "schema_missing")
+    finally:
+        if call_id:
+            log_gemini_attempt(
+                call_id,
+                model=model,
+                attempt=attempt,
+                duration_ms=_duration_ms_since(started),
+                outcome=outcome,
+            )
 
 
-def _try_fallback_schema(client, model: str, prompt: str, schema, error: Exception):
+def _try_fallback_schema(
+    client,
+    model: str,
+    prompt: str,
+    schema,
+    error: Exception,
+    *,
+    call_id: str | None = None,
+    attempt: int = 2,
+):
     if not _should_switch_model(error):
         raise _rejected(error) from None
     last_error: Exception = error
+    next_attempt = attempt
     for candidate in _fallback_models(model):
         try:
-            return _complete_schema(client, candidate, prompt, schema)
+            return _complete_schema(
+                client,
+                candidate,
+                prompt,
+                schema,
+                call_id=call_id,
+                attempt=next_attempt,
+            )
         except EvaluationRejected:
             raise
         except Exception as fallback_error:
             last_error = fallback_error
             if not _should_switch_model(fallback_error):
                 raise _rejected(fallback_error) from None
+        next_attempt += 1
     raise _rejected(last_error) from None
 
 
-def _try_fallback_models(client, model: str, prompt: str, schema, error: Exception) -> ModelEvaluation:
+def _try_fallback_models(
+    client,
+    model: str,
+    prompt: str,
+    schema,
+    error: Exception,
+    *,
+    call_id: str | None = None,
+    attempt: int = 2,
+) -> ModelEvaluation:
     if not _should_switch_model(error):
         raise _rejected(error) from None
     last_error: Exception = error
+    next_attempt = attempt
     for candidate in _fallback_models(model):
         try:
-            return _complete_model_evaluation(client, candidate, prompt, schema)
+            return _complete_model_evaluation(
+                client,
+                candidate,
+                prompt,
+                schema,
+                call_id=call_id,
+                attempt=next_attempt,
+            )
         except EvaluationRejected:
             raise
         except Exception as fallback_error:
             last_error = fallback_error
             if not _should_switch_model(fallback_error):
                 raise _rejected(fallback_error) from None
+        next_attempt += 1
     raise _rejected(last_error) from None
 
 
@@ -288,7 +438,12 @@ def _fallback_models(model: str) -> tuple[str, ...]:
 
 
 def _should_switch_model(error: BaseException) -> bool:
-    return _is_resource_exhausted(error) or _is_not_found(error) or _is_server_error(error)
+    return (
+        _is_resource_exhausted(error)
+        or _is_not_found(error)
+        or _is_server_error(error)
+        or _is_timeout(error)
+    )
 
 
 def _is_server_error(error: BaseException) -> bool:

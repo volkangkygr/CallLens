@@ -217,7 +217,7 @@ def build_transcript(
         metrics["align_s"] = smooth_s + (time.perf_counter() - pack_started)
         if not speaker_count_allowed(segments):
             raise SpeechFailed("speaker_count")
-        return segments
+        return sanitize_segments_for_storage(segments)
     except SpeechFailed as error:
         failure = error.category
         raise
@@ -619,6 +619,91 @@ def _same_window(left: dict, right: dict) -> bool:
         round(left["slice_start"], 3) == round(right["slice_start"], 3)
         and round(left["slice_end"], 3) == round(right["slice_end"], 3)
     )
+
+
+_REPETITION_RUN_MIN = 5
+_REPETITION_RUN_KEEP = 3
+_REPETITION_PHRASE_MAX_TOKENS = 8
+
+
+def sanitize_segment_text(text: str) -> str:
+    stripped = text.strip()
+    if not stripped:
+        return stripped
+    tokens = stripped.split()
+    if len(tokens) < _REPETITION_RUN_MIN:
+        return stripped
+    tokens = _limit_identical_token_runs(tokens)
+    tokens = _limit_tiled_phrase_runs(tokens)
+    return " ".join(tokens)
+
+
+def sanitize_segments_for_storage(segments: list[dict]) -> list[dict]:
+    stored: list[dict] = []
+    for segment in segments:
+        raw = segment.get("text")
+        if not isinstance(raw, str):
+            stored.append(segment)
+            continue
+        cleaned = sanitize_segment_text(raw)
+        if cleaned == raw:
+            stored.append(segment)
+            continue
+        stored.append({**segment, "text": cleaned})
+    return stored
+
+
+def _repetition_token_key(token: str) -> str:
+    folded = token.replace("İ", "i").replace("I", "ı").casefold()
+    return _TEXT_MARKS.sub("", folded)
+
+
+def _limit_identical_token_runs(tokens: list[str]) -> list[str]:
+    out: list[str] = []
+    index = 0
+    while index < len(tokens):
+        end = index + 1
+        key = _repetition_token_key(tokens[index])
+        while end < len(tokens) and _repetition_token_key(tokens[end]) == key:
+            end += 1
+        run = end - index
+        if run >= _REPETITION_RUN_MIN:
+            out.extend(tokens[index : index + _REPETITION_RUN_KEEP])
+        else:
+            out.extend(tokens[index:end])
+        index = end
+    return out
+
+
+def _limit_tiled_phrase_runs(tokens: list[str]) -> list[str]:
+    if len(tokens) < _REPETITION_RUN_MIN:
+        return tokens
+    out: list[str] = []
+    index = 0
+    while index < len(tokens):
+        collapsed = False
+        max_size = min(_REPETITION_PHRASE_MAX_TOKENS, len(tokens) - index)
+        for size in range(max_size, 1, -1):
+            piece = tokens[index : index + size]
+            keys = [_repetition_token_key(token) for token in piece]
+            repeats = 0
+            cursor = index
+            while cursor + size <= len(tokens):
+                chunk = [_repetition_token_key(token) for token in tokens[cursor : cursor + size]]
+                if chunk != keys:
+                    break
+                repeats += 1
+                cursor += size
+            if repeats >= _REPETITION_RUN_MIN:
+                for _ in range(_REPETITION_RUN_KEEP):
+                    out.extend(piece)
+                index = cursor
+                collapsed = True
+                break
+        if not collapsed:
+            out.append(tokens[index])
+            index += 1
+    return out
 
 
 def _segments_from_clips(pieces: list[dict]) -> list[dict]:

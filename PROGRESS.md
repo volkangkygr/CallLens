@@ -1,7 +1,7 @@
 # CallLens — İlerleme Kaydı
 
 **Son güncelleme:** 22 Kasım 2026
-**Aktif faz:** Faz 18 tamamlandı — Warm Sand Glass v2.0.0 arayüz yenilemesi ve public CSAT çağrı tarihi. Ek Gemini çağrısı ve ek model yoktur. `BR-02`, `BR-03` ve `BR-06` formülleri değişmedi.
+**Aktif faz:** Faz 19a — evidence yumuşatma, ASR isim dedektörü (`ADDRESS_QUESTION_IDS=S-001,S-003`), baseline ve seçili çağrılarda yalnızca değerlendirme yeniden çalıştırıldı (STT/diarization dokunulmadı). `./venv/bin/pytest` **175** test. 19b (Groq) başlamadı.
 
 ## Tamamlananlar
 - [x] `docs/RAD.md`, `docs/SDD.md` ve karşılık gelen PDF’ler repoda.
@@ -58,6 +58,7 @@
 - [x] Faz 16: `talk_metrics` segment birleşiminden temsilci, müşteri, tek sayılan örtüşme, iç sessizlik, ilk temsilci başlangıcı, tur ve etiket payını yazar. Ek Gemini çağrısı ve ek model yoktur. `Role Review` rol sürelerini boş bırakır. Rol düzeltmesi, silme ve başarısız adım telemetriyi temizler. Tamamlanan değerlendirme görev sürelerini çağrı belgesine kopyalar. Kalibrasyon sayaçları karar anında güncellenir. Performans kartları uyum oranını, değiştirilen madde sayısını, puan sapmasını, medyan aktif süreyi ve 900 saniye eşiğini gösterir. Eski çağrıda alan yoksa ölçüm yoktur. `./venv/bin/pytest` 164 test. Frontend `node --test` 20 senaryo. `npm run build` geçti.
 - [x] Faz 17: `prioritizeCalls` yüklü çağrı dizisini kritik ihlal, eskalasyon, CSAT–rubrik çelişkisi, geçici değerlendirme, rol incelemesi ve başarısız işlem sırasında dizer. Çağrılar sayfası en acil beş kartı gösterir. 15 saniyelik `summary=true` yoklaması süzgeci silmez. `GET /api/performance` `from` ve `to` parametreleri BR-06 sonrasında kümeyi daraltır; boş aralıkta ortalamalar `null` kalır. Çağrı detayında yazdırma görünümü gezinme, ses ve form düğmelerini gizler; tam transkript onay kutusuna bağlıdır. Yeni Gemini çağrısı yoktur. `./venv/bin/pytest` 168 test. Frontend `node --test` 22 senaryo. `npm run build` geçti.
 - [x] Faz 18: Warm Sand Glass v2.0.0 cam tema, açık/koyu mod, `AppShell`, komut paleti ve ortak gösterim katmanı (`present.js`) eklendi. Çağrı listesi ızgara hizası, tarih/puan/CSAT/gap sıralaması ve genişletilmiş süzgeç özetleri geldi. `GET /api/public/csat/{token}` yanıtına opsiyonel `callDate` eklendi; public sayfa tarihi gösterir. Liste 15 saniye, detay 3 saniye yoklama aralığı duruyor. `./venv/bin/pytest` 168 test. Frontend `node --test` 42 senaryo. `npm run build` geçti.
+- [x] Faz 19a (kısmi): Baseline `backend/benchmark/phase19-baseline-20261122T141945Z.json` — 13 çağrı, 2 `evaluation_failed` (C-012/C-013), 2 kritik ihlal (C-010/C-011), 1 belirsizlik (C-006 S-003). Kanıt hatası çağrıyı düşürmez; `asr_name_conflict` dedektörü transkripte dokunmaz. `core/config.py` ve `backend/.env`: `ADDRESS_QUESTION_IDS=S-001,S-003`. C-012/C-013 + dedektör çakışmalı C-010/C-006/C-007 yalnız Gemini değerlendirmesi yenilendi.
 
 ## Senaryo doğrulaması
 - SC-01: Sorular sayfası ekleme, düzenleme ve `S-001 / v3` biçimini gösterir. Şirket A’da `S-001 / v3` ve `S-002 / v1` duruyor.

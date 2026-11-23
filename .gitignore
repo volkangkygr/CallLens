@@ -234,3 +234,4 @@ backend/storage/
 
 # Faz 19 baseline backups (transcripts and rubric; no audio)
 backend/benchmark/*.json
+backend/benchmark/asr_eval/
