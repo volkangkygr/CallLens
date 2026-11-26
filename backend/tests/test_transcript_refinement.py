@@ -3,14 +3,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.config import GEMINI_MODEL_FALLBACKS, Settings
+from core.config import TRANSCRIPT_REFINEMENT_MODELS, Settings
 from schemas.transcript import RefinedLine, RefinedTranscript
 from services.transcript_refinement import (
-    ROLE_ASSIGNMENT_RULES,
-    SENTENCE_INTEGRITY_RULE,
+    NAME_RULE,
+    PHONETIC_REPAIR_RULE,
+    PROFANITY_RULE,
+    SPEAKER_TIME_RULE,
+    TRUNCATION_RULE,
     ZERO_HALLUCINATION_RULE,
     build_refinement_prompt,
-    prepare_groq_segments,
+    prepare_source_segments,
     refine_transcript,
     stored_segments_from_refinement,
 )
@@ -19,9 +22,19 @@ from workers.evaluation import EvaluationRejected, GeminiJsonResult, _generation
 from workers.speech import groq_upload_command
 
 
-TURNS = [
-    {"start": 0.0, "end": 1.2, "speaker": "SPEAKER_00"},
-    {"start": 1.2, "end": 2.4, "speaker": "SPEAKER_01"},
+SOURCE = [
+    {
+        "speakerLabel": "SPEAKER_00",
+        "startTime": 0.0,
+        "endTime": 1.1,
+        "text": "Size mi ait",
+    },
+    {
+        "speakerLabel": "SPEAKER_01",
+        "startTime": 1.2,
+        "endTime": 2.2,
+        "text": "Hayır bana ait değil",
+    },
 ]
 
 
@@ -45,9 +58,9 @@ class TranscriptRefinementTests(unittest.TestCase):
         self.assertNotIn("highpass", command)
         self.assertNotIn("loudnorm", command)
 
-    def test_flag_off_keeps_the_diarization_wav(self):
+    def test_groq_upload_uses_normalized_wav_under_size_cap(self):
         with (
-            patch.object(speech.settings, "enable_llm_transcript_refinement", False),
+            patch.object(speech, "_groq_source_size", return_value=1024),
             patch.object(speech, "_encode_groq_upload") as encode,
         ):
             selected, extra = speech._select_groq_media(Path("call.mp3"), Path("norm.wav"))
@@ -55,24 +68,28 @@ class TranscriptRefinementTests(unittest.TestCase):
         self.assertIsNone(extra)
         encode.assert_not_called()
 
-    def test_small_supported_original_skips_ffmpeg_for_groq(self):
+    def test_groq_upload_uses_normalized_wav_for_small_original(self):
         source = Path("call.mp3")
+        def _size(path: Path) -> int:
+            return 6 * 1024 * 1024 if path == Path("norm.wav") else 0
+
         with (
-            patch.object(speech.settings, "enable_llm_transcript_refinement", True),
-            patch.object(speech, "_groq_source_size", return_value=6 * 1024 * 1024),
+            patch.object(speech, "_groq_source_size", side_effect=_size),
             patch.object(speech, "_encode_groq_upload") as encode,
         ):
             selected, extra = speech._select_groq_media(source, Path("norm.wav"))
-        self.assertEqual(selected, source)
+        self.assertEqual(selected, Path("norm.wav"))
         self.assertIsNone(extra)
         encode.assert_not_called()
 
-    def test_oversize_original_is_compressed_for_groq(self):
+    def test_oversize_normalized_is_compressed_for_groq(self):
         encoded = Path("/tmp/groq-temp.mp3")
         source = Path("call.mp3")
+        def _size(path: Path) -> int:
+            return 26 * 1024 * 1024 if path == Path("norm.wav") else 0
+
         with (
-            patch.object(speech.settings, "enable_llm_transcript_refinement", True),
-            patch.object(speech, "_groq_source_size", return_value=26 * 1024 * 1024),
+            patch.object(speech, "_groq_source_size", side_effect=_size),
             patch.object(speech, "_encode_groq_upload", return_value=encoded) as encode,
         ):
             selected, extra = speech._select_groq_media(source, Path("norm.wav"))
@@ -80,153 +97,94 @@ class TranscriptRefinementTests(unittest.TestCase):
         self.assertEqual(extra, encoded)
         encode.assert_called_once_with(source)
 
-    def test_high_no_speech_segment_stays_in_the_llm_input(self):
-        prepared = prepare_groq_segments(
+    def test_source_segments_keep_speaker_and_time(self):
+        prepared = prepare_source_segments(
             [
                 {
-                    "id": 4,
-                    "start": 0.0,
-                    "end": 1.0,
+                    "speakerLabel": "SPEAKER_00",
+                    "startTime": 0.0,
+                    "endTime": 1.0,
                     "text": "alo",
-                    "no_speech_prob": 0.99,
                 }
             ]
         )
-        self.assertEqual(prepared, [{"id": 4, "start": 0.0, "end": 1.0, "text": "alo"}])
-
-    def test_prompt_forbids_text_that_is_not_in_groq(self):
-        prompt = build_refinement_prompt(
-            [{"id": 1, "start": 0.0, "end": 1.0, "text": "buyurun"}],
-            TURNS,
+        self.assertEqual(
+            prepared,
+            [
+                {
+                    "id": 1,
+                    "speakerLabel": "SPEAKER_00",
+                    "startTime": 0.0,
+                    "endTime": 1.0,
+                    "text": "alo",
+                }
+            ],
         )
-        self.assertIn(ZERO_HALLUCINATION_RULE, prompt)
-        self.assertIn(SENTENCE_INTEGRITY_RULE, prompt)
-        self.assertIn(ROLE_ASSIGNMENT_RULES, prompt)
-        self.assertIn("Halk Bankası Genel Müdürlükten arıyorum", prompt)
-        self.assertIn("PYANNOTE_TURNS_JSON", prompt)
 
-    def test_split_question_answer_matches_stored_segment_shape(self):
-        groq = [
-            {"id": 1, "start": 0.0, "end": 1.1, "text": "Size mi ait"},
-            {"id": 2, "start": 1.2, "end": 2.2, "text": "Hayır bana ait değil"},
-        ]
+    def test_prompt_repairs_speech_without_changing_roles_or_names(self):
+        prompt = build_refinement_prompt(prepare_source_segments(SOURCE))
+        self.assertIn(ZERO_HALLUCINATION_RULE, prompt)
+        self.assertIn(PHONETIC_REPAIR_RULE, prompt)
+        self.assertIn(TRUNCATION_RULE, prompt)
+        self.assertIn(PROFANITY_RULE, prompt)
+        self.assertIn(NAME_RULE, prompt)
+        self.assertIn(SPEAKER_TIME_RULE, prompt)
+        self.assertIn("SEGMENTS_JSON", prompt)
+        self.assertNotIn("Halk Bankası", prompt)
+        self.assertNotIn("PYANNOTE_TURNS_JSON", prompt)
+
+    def test_text_edit_keeps_speaker_and_timestamps(self):
+        source = prepare_source_segments(SOURCE)
         parsed = _refined(
             [
-                RefinedLine(
-                    start=0.0,
-                    end=1.1,
-                    speaker="Temsilci",
-                    text="Size mi ait?",
-                    groq_ids=[1],
-                ),
-                RefinedLine(
-                    start=1.2,
-                    end=2.2,
-                    speaker="Müşteri 1",
-                    text="Hayır, bana ait değil.",
-                    groq_ids=[2],
-                ),
+                RefinedLine(id=1, text="Size mi ait?"),
+                RefinedLine(id=2, text="Hayır, bana ait değil."),
             ]
         )
-        segments = stored_segments_from_refinement(parsed, groq, TURNS)
+        segments = stored_segments_from_refinement(parsed, source)
         self.assertIsNotNone(segments)
         assert segments is not None
-        self.assertEqual(
-            [item["segmentId"] for item in segments],
-            ["SEG-001", "SEG-002"],
-        )
-        self.assertEqual(segments[0]["speakerLabel"], "Temsilci")
-        self.assertEqual(segments[1]["speakerLabel"], "Müşteri 1")
-        self.assertEqual(segments[0]["order"], 1)
+        self.assertEqual(segments[0]["speakerLabel"], "SPEAKER_00")
+        self.assertEqual(segments[1]["speakerLabel"], "SPEAKER_01")
+        self.assertEqual(segments[0]["startTime"], 0.0)
+        self.assertEqual(segments[0]["endTime"], 1.1)
+        self.assertEqual(segments[1]["startTime"], 1.2)
+        self.assertEqual(segments[1]["endTime"], 2.2)
+        self.assertEqual(segments[0]["text"], "Size mi ait?")
+        self.assertEqual(segments[0]["segmentId"], "SEG-001")
 
-    def test_missing_groq_id_is_rejected(self):
-        groq = [
-            {"id": 1, "start": 0.0, "end": 1.0, "text": "alo"},
-            {"id": 2, "start": 1.0, "end": 2.0, "text": "evet"},
-        ]
-        parsed = _refined(
-            [
-                RefinedLine(
-                    start=0.0,
-                    end=1.0,
-                    speaker="Temsilci",
-                    text="alo",
-                    groq_ids=[1],
-                )
-            ]
-        )
-        self.assertIsNone(stored_segments_from_refinement(parsed, groq, TURNS))
+    def test_missing_source_id_is_rejected(self):
+        source = prepare_source_segments(SOURCE)
+        parsed = _refined([RefinedLine(id=1, text="Size mi ait?")])
+        self.assertIsNone(stored_segments_from_refinement(parsed, source))
 
     def test_added_sentence_is_rejected(self):
-        groq = [{"id": 1, "start": 0.0, "end": 1.0, "text": "alo"}]
+        source = prepare_source_segments(
+            [
+                {
+                    "speakerLabel": "SPEAKER_00",
+                    "startTime": 0.0,
+                    "endTime": 1.0,
+                    "text": "alo",
+                },
+                {
+                    "speakerLabel": "SPEAKER_01",
+                    "startTime": 1.0,
+                    "endTime": 2.0,
+                    "text": "evet",
+                },
+            ]
+        )
         parsed = _refined(
             [
                 RefinedLine(
-                    start=0.0,
-                    end=1.0,
-                    speaker="Temsilci",
+                    id=1,
                     text="Merhaba iyi günler hoş geldiniz size nasıl yardımcı olabilirim alo",
-                    groq_ids=[1],
-                )
-            ]
-        )
-        self.assertIsNone(stored_segments_from_refinement(parsed, groq, TURNS))
-
-    def test_single_speaker_is_rejected(self):
-        groq = [
-            {"id": 1, "start": 0.0, "end": 1.0, "text": "alo"},
-            {"id": 2, "start": 1.0, "end": 2.0, "text": "buyurun"},
-        ]
-        parsed = _refined(
-            [
-                RefinedLine(start=0.0, end=1.0, speaker="Temsilci", text="alo", groq_ids=[1]),
-                RefinedLine(start=1.0, end=2.0, speaker="Temsilci", text="buyurun", groq_ids=[2]),
-            ]
-        )
-        self.assertIsNone(stored_segments_from_refinement(parsed, groq, TURNS))
-
-    def test_pyannote_label_is_rejected(self):
-        groq = [{"id": 1, "start": 0.0, "end": 1.0, "text": "alo"}]
-        parsed = _refined(
-            [
-                RefinedLine(
-                    start=0.0,
-                    end=1.0,
-                    speaker="SPEAKER_00",
-                    text="alo",
-                    groq_ids=[1],
-                )
-            ]
-        )
-        self.assertIsNone(stored_segments_from_refinement(parsed, groq, TURNS))
-
-    def test_bank_opening_is_representative(self):
-        groq = [
-            {"id": 1, "start": 0.0, "end": 2.0, "text": "Halk Bankası Genel Müdürlükten arıyorum"},
-            {"id": 2, "start": 2.0, "end": 3.0, "text": "Buyurun"},
-        ]
-        parsed = _refined(
-            [
-                RefinedLine(
-                    start=0.0,
-                    end=2.0,
-                    speaker="Temsilci",
-                    text="Halk Bankası Genel Müdürlükten arıyorum.",
-                    groq_ids=[1],
                 ),
-                RefinedLine(
-                    start=2.0,
-                    end=3.0,
-                    speaker="Müşteri 1",
-                    text="Buyurun.",
-                    groq_ids=[2],
-                ),
+                RefinedLine(id=2, text="evet"),
             ]
         )
-        segments = stored_segments_from_refinement(parsed, groq, TURNS)
-        self.assertIsNotNone(segments)
-        assert segments is not None
-        self.assertEqual(segments[0]["speakerLabel"], "Temsilci")
+        self.assertIsNone(stored_segments_from_refinement(parsed, source))
 
     def test_flag_off_does_not_call_gemini(self):
         with (
@@ -234,7 +192,7 @@ class TranscriptRefinementTests(unittest.TestCase):
             patch("services.transcript_refinement.generate_json") as generate,
         ):
             settings.enable_llm_transcript_refinement = False
-            result = refine_transcript("C-001", [{"text": "alo", "start": 0, "end": 1}], TURNS)
+            result = refine_transcript("C-001", SOURCE)
         self.assertIsNone(result)
         generate.assert_not_called()
 
@@ -279,51 +237,41 @@ class TranscriptRefinementTests(unittest.TestCase):
             has_level = thinking.thinking_level is not None
             self.assertFalse(has_budget and has_level)
 
-    def test_refine_transcript_uses_evaluation_gemini_model_and_fallbacks(self):
+    def test_refine_transcript_uses_lite_chain_and_short_timeout(self):
         with (
             patch("services.transcript_refinement.settings") as settings,
             patch("services.transcript_refinement.generate_json") as generate,
         ):
             settings.enable_llm_transcript_refinement = True
             settings.gemini_api_key = "secret"
-            settings.gemini_model = "gemini-3.5-flash"
-            settings.transcript_refinement_budget_seconds = 40
+            settings.transcript_refinement_budget_seconds = 100
+            settings.transcript_refinement_timeout_seconds = 30
             refined = RefinedTranscript(
                 lines=[
-                    RefinedLine(
-                        start=0.0,
-                        end=1.0,
-                        speaker="Temsilci",
-                        text="alo",
-                        groq_ids=[0],
-                    ),
-                    RefinedLine(
-                        start=1.2,
-                        end=2.2,
-                        speaker="Müşteri 1",
-                        text="evet",
-                        groq_ids=[1],
-                    ),
+                    RefinedLine(id=1, text="Size mi ait?"),
+                    RefinedLine(id=2, text="Hayır, bana ait değil."),
                 ]
             )
-            generate.return_value = GeminiJsonResult(refined, "gemini-3.5-flash")
-            segments = refine_transcript(
-                "C-021",
-                [
-                    {"start": 0.0, "end": 1.0, "text": "alo"},
-                    {"start": 1.2, "end": 2.2, "text": "evet"},
-                ],
-                TURNS,
-            )
+            generate.return_value = GeminiJsonResult(refined, TRANSCRIPT_REFINEMENT_MODELS[0])
+            segments = refine_transcript("C-021", SOURCE)
         self.assertIsNotNone(segments)
         generate.assert_called_once()
         args = generate.call_args.args
         kwargs = generate.call_args.kwargs
-        self.assertEqual(args[3], "gemini-3.5-flash")
-        self.assertNotIn("fallback_models", kwargs)
+        self.assertEqual(args[3], TRANSCRIPT_REFINEMENT_MODELS[0])
+        self.assertEqual(kwargs["fallback_models"], TRANSCRIPT_REFINEMENT_MODELS[1:])
+        self.assertEqual(
+            kwargs["fallback_models"],
+            ("gemini-3.1-flash-lite", "gemini-2.5-flash-lite"),
+        )
         self.assertTrue(kwargs["disable_thinking"])
-        self.assertEqual(kwargs["budget_seconds"], 40)
+        self.assertEqual(kwargs["budget_seconds"], 100)
+        self.assertEqual(kwargs["timeout_seconds"], 30)
+        self.assertEqual(kwargs["retry_attempts"], 1)
         self.assertEqual(kwargs["budget_error_category"], "refinement_timeout")
+        assert segments is not None
+        self.assertEqual(segments[0]["speakerLabel"], "SPEAKER_00")
+        self.assertEqual(segments[0]["startTime"], 0.0)
 
     def test_refinement_budget_timeout_logs_and_returns_none(self):
         with (
@@ -333,35 +281,44 @@ class TranscriptRefinementTests(unittest.TestCase):
         ):
             settings.enable_llm_transcript_refinement = True
             settings.gemini_api_key = "secret"
-            settings.gemini_model = "gemini-3.5-flash"
-            settings.transcript_refinement_budget_seconds = 40
+            settings.transcript_refinement_budget_seconds = 100
+            settings.transcript_refinement_timeout_seconds = 30
             generate.side_effect = EvaluationRejected(
                 "refinement_timeout",
                 "GeminiBudget",
                 "timeout",
             )
-            result = refine_transcript(
-                "C-022",
-                [
-                    {"start": 0.0, "end": 1.0, "text": "alo"},
-                    {"start": 1.2, "end": 2.2, "text": "evet"},
-                ],
-                TURNS,
-            )
+            result = refine_transcript("C-022", SOURCE)
         self.assertIsNone(result)
         end_calls = [c for c in log_stage.call_args_list if c.args[1] == "transcript_refinement"]
         self.assertTrue(end_calls)
         self.assertEqual(end_calls[-1].kwargs.get("error_category"), "refinement_timeout")
 
-    def test_refinement_fallback_order_matches_evaluation(self):
+    def test_refinement_chain_is_separate_from_evaluation(self):
+        from core.config import GEMINI_MODEL_FALLBACKS
         from workers.evaluation import _fallback_models
 
         self.assertEqual(
             _fallback_models("gemini-3.5-flash"),
             GEMINI_MODEL_FALLBACKS,
         )
-        self.assertEqual(len(GEMINI_MODEL_FALLBACKS), 3)
-        self.assertIn("gemini-3.6-flash", GEMINI_MODEL_FALLBACKS)
+        self.assertEqual(
+            TRANSCRIPT_REFINEMENT_MODELS,
+            (
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
+                "gemini-2.5-flash-lite",
+            ),
+        )
+        self.assertNotIn("gemini-2.5-flash-lite", GEMINI_MODEL_FALLBACKS)
+        self.assertEqual(
+            Settings.model_fields["transcript_refinement_timeout_seconds"].default,
+            30,
+        )
+        self.assertEqual(
+            Settings.model_fields["transcript_refinement_budget_seconds"].default,
+            100,
+        )
 
     def test_groq_multipart_omits_prompt_and_word_timestamps(self):
         with tempfile.NamedTemporaryFile(suffix=".wav") as handle:

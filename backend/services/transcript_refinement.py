@@ -2,180 +2,138 @@ import json
 import re
 import time
 
-from core.config import settings
+from core.config import TRANSCRIPT_REFINEMENT_MODELS, settings
 from core.pipeline_log import log_stage
-from services.review_rules import speaker_count_allowed
 from schemas.transcript import RefinedLine, RefinedTranscript
 from workers.evaluation import EvaluationRejected, generate_json
 
 ZERO_HALLUCINATION_RULE = (
-    "Ham Groq metninde geçmeyen hiçbir cümle, selamlama veya yorum ekleme."
+    "Kaynakta geçmeyen cümle, selamlama veya yorum ekleme."
 )
-SENTENCE_INTEGRITY_RULE = (
-    "Bir cümleyi asla kelimelerine ayırıp iki konuşmacı arasında bölme. "
-    "Konuşmacı değişimi yalnızca tam cümle bitiminde veya soru-cevap geçişlerinde yapılabilir."
+PHONETIC_REPAIR_RULE = (
+    "Yerel ağız, hızlı konuşma veya kötü telefon hattı kaynaklı fonetik ASR hatalarını "
+    "konuşmanın anlamını değiştirmeden doğal Türkçeye düzelt. Noktalama ekle."
 )
-ROLE_ASSIGNMENT_RULES = (
-    "Her satırın speaker alanı yalnızca Temsilci veya Müşteri 1, Müşteri 2 olabilir. "
-    "SPEAKER_00/01 veya Pyannote etiketlerini çıktıya yazma; Pyannote yalnızca zaman rehberidir. "
-    "Bağlamdan rol ata: kurum/banka adına arayan, karşılayan, kimlik doğrulayan, çözüm sunan, "
-    "veda eden veya müşteri hizmetleri akışını yöneten konuşmacı Temsilcidir. "
-    "Aranan kişi, hizmet alan, bilgi veren veya soru soran müşteri tarafı Müşteri 1 (gerekirse Müşteri 2) olur. "
-    'Örnek: "Halk Bankası Genel Müdürlükten arıyorum" → Temsilci.'
+TRUNCATION_RULE = (
+    "Kesik veya yarım kelimeyi yalnızca bağlam tek bir tamamlamayı gösteriyorsa tamamla. "
+    "Belirsizse olduğu gibi bırak."
 )
-REPRESENTATIVE_LABEL = "Temsilci"
-_CUSTOMER_LABEL = re.compile(r"^Müşteri \d+$")
+PROFANITY_RULE = (
+    "Küfür, hakaret ve argo ifadeleri sansürleme veya yumuşatma."
+)
+NAME_RULE = (
+    "Kişi, kurum ve e-posta gibi özel isimleri tahminle değiştirme. "
+    "Belirsizse kaynak hâli kalsın."
+)
+SPEAKER_TIME_RULE = (
+    "Konuşmacı etiketini ve zaman damgasını değiştirme. Her kaynak id için tek satır döndür."
+)
 
 _WORD = re.compile(r"\w+", flags=re.UNICODE)
 _WORD_GROWTH = 1.35
 _WORD_GROWTH_SLACK = 8
 
 
-def prepare_groq_segments(raw: list[dict]) -> list[dict]:
+def prepare_source_segments(segments: list[dict]) -> list[dict]:
     prepared: list[dict] = []
-    used: set[int] = set()
-    for index, segment in enumerate(raw):
+    for index, segment in enumerate(segments, start=1):
         if not isinstance(segment, dict):
             continue
         text = str(segment.get("text", "")).strip()
-        if not text:
+        speaker = str(segment.get("speakerLabel", "")).strip()
+        if not text or not speaker:
             continue
-        start = _seconds(segment.get("start"))
-        end = _seconds(segment.get("end"))
+        start = _seconds(segment.get("startTime"))
+        end = _seconds(segment.get("endTime"))
         if end <= start:
             end = start + 0.001
-        gid = segment.get("id", index)
-        if isinstance(gid, bool) or not isinstance(gid, int) or gid in used:
-            gid = index
-            while gid in used:
-                gid += 1
-        used.add(gid)
         prepared.append(
             {
-                "id": gid,
-                "start": round(start, 3),
-                "end": round(end, 3),
+                "id": index,
+                "speakerLabel": speaker,
+                "startTime": round(start, 3),
+                "endTime": round(end, 3),
                 "text": text,
             }
         )
     return prepared
 
 
-def prepare_diarization_turns(turns: list[dict]) -> list[dict]:
-    prepared: list[dict] = []
-    for turn in turns:
-        if not isinstance(turn, dict):
-            continue
-        speaker = str(turn.get("speaker", "")).strip()
-        if not speaker:
-            continue
-        start = _seconds(turn.get("start"))
-        end = _seconds(turn.get("end"))
-        if end <= start:
-            continue
-        prepared.append(
-            {
-                "start": round(start, 3),
-                "end": round(end, 3),
-                "speaker": speaker,
-            }
-        )
-    prepared.sort(key=lambda item: (item["start"], item["end"], item["speaker"]))
-    return prepared
-
-
-def build_refinement_prompt(groq: list[dict], turns: list[dict]) -> str:
+def build_refinement_prompt(segments: list[dict]) -> str:
+    payload = [
+        {
+            "id": item["id"],
+            "speakerLabel": item["speakerLabel"],
+            "startTime": item["startTime"],
+            "endTime": item["endTime"],
+            "text": item["text"],
+        }
+        for item in segments
+    ]
     return "\n".join(
         [
             "Türkçe müşteri hizmetleri çağrısı.",
-            ROLE_ASSIGNMENT_RULES,
-            "",
+            PHONETIC_REPAIR_RULE,
+            TRUNCATION_RULE,
             ZERO_HALLUCINATION_RULE,
-            "Sadece hece yutulan veya bozulan Türkçe kelimeleri bağlama göre onar, noktalama ekle "
-            "ve aynı segment içinde birleşmiş soru-cevapları bağlam ve Pyannote konuşma aralıklarına göre "
-            "ayrı satırlara böl.",
-            SENTENCE_INTEGRITY_RULE,
-            "Tüm Groq segment id değerleri eksiksiz kapsanmalı. Hiçbir id atlanamaz.",
-            "Kaynakta olmayan selamlama, kapanış veya yorum ekleme.",
-            "Zaman damgaları ilgili Groq segmentinin start ve end değerlerinin içinde kalsın.",
-            "Bir id birden çok satıra bölünürse her satırın groq_ids listesinde o id bulunsun.",
+            PROFANITY_RULE,
+            NAME_RULE,
+            SPEAKER_TIME_RULE,
+            "Yalnızca id ve düzeltilmiş text döndür.",
             "",
-            "GROQ_SEGMENTS_JSON:",
-            json.dumps(groq, ensure_ascii=False),
-            "",
-            "PYANNOTE_TURNS_JSON:",
-            json.dumps(turns, ensure_ascii=False),
+            "SEGMENTS_JSON:",
+            json.dumps(payload, ensure_ascii=False),
         ]
     )
 
 
 def stored_segments_from_refinement(
     refined: RefinedTranscript,
-    groq: list[dict],
-    turns: list[dict],
+    source: list[dict],
 ) -> list[dict] | None:
-    by_id = {item["id"]: item for item in groq}
+    by_id = {item["id"]: item for item in source}
     if not by_id or not refined.lines:
         return None
     covered: set[int] = set()
-    rows: list[tuple[int, dict]] = []
-    for index, line in enumerate(refined.lines):
-        ids = _line_ids(line, by_id)
-        if not ids:
+    texts: dict[int, str] = {}
+    for line in refined.lines:
+        gid = line.id
+        if isinstance(gid, bool) or not isinstance(gid, int) or gid not in by_id or gid in covered:
             return None
-        speaker = line.speaker.strip()
         text = line.text.strip()
-        if not _refinement_speaker_label(speaker) or not text:
+        if not text:
             return None
-        covered.update(ids)
-        start, end = _line_times(line, ids, by_id)
-        rows.append(
-            (
-                index,
-                {
-                    "speakerLabel": speaker,
-                    "startTime": start,
-                    "endTime": end,
-                    "text": text,
-                },
-            )
-        )
+        covered.add(gid)
+        texts[gid] = text
     if covered != set(by_id):
         return None
-    if not _within_source_words(refined.lines, groq):
+    lines = [RefinedLine(id=gid, text=texts[gid]) for gid in by_id]
+    if not _within_source_words(lines, source):
         return None
-    if not _refinement_role_map_ok({row["speakerLabel"] for _index, row in rows}):
-        return None
-    rows.sort(key=lambda item: (item[1]["startTime"], item[1]["endTime"], item[0]))
     segments: list[dict] = []
-    for order, (_index, row) in enumerate(rows, start=1):
+    for order, item in enumerate(source, start=1):
         segments.append(
             {
                 "segmentId": f"SEG-{order:03d}",
                 "order": order,
-                "speakerLabel": row["speakerLabel"],
-                "startTime": row["startTime"],
-                "endTime": row["endTime"],
-                "text": row["text"],
+                "speakerLabel": item["speakerLabel"],
+                "startTime": item["startTime"],
+                "endTime": item["endTime"],
+                "text": texts[item["id"]],
             }
         )
     return segments
 
 
-def refine_transcript(
-    call_id: str,
-    asr_segments: list[dict],
-    turns: list[dict],
-) -> list[dict] | None:
+def refine_transcript(call_id: str, segments: list[dict]) -> list[dict] | None:
     if not settings.enable_llm_transcript_refinement:
         return None
-    groq = prepare_groq_segments(asr_segments)
-    diarization = prepare_diarization_turns(turns)
-    if not groq or not diarization or not settings.gemini_api_key.strip():
+    source = prepare_source_segments(segments)
+    if len(source) < 2 or not settings.gemini_api_key.strip():
         _log_refinement(call_id, 0, failed=True)
         return None
-    prompt = build_refinement_prompt(groq, diarization)
-    model = settings.gemini_model.strip() or "gemini-3.5-flash"
+    prompt = build_refinement_prompt(source)
+    primary, *fallbacks = TRANSCRIPT_REFINEMENT_MODELS
     started = time.perf_counter()
     log_stage(call_id, "transcript_refinement", event="start")
     try:
@@ -183,11 +141,14 @@ def refine_transcript(
             prompt,
             RefinedTranscript,
             settings.gemini_api_key.strip(),
-            model,
+            primary,
             call_id=call_id,
             disable_thinking=True,
+            fallback_models=tuple(fallbacks),
             budget_seconds=settings.transcript_refinement_budget_seconds,
             budget_error_category="refinement_timeout",
+            timeout_seconds=settings.transcript_refinement_timeout_seconds,
+            retry_attempts=1,
         )
     except EvaluationRejected as error:
         category = (
@@ -209,57 +170,15 @@ def refine_transcript(
     if not isinstance(ref, RefinedTranscript):
         _log_refinement(call_id, _elapsed_ms(started), failed=True)
         return None
-    segments = stored_segments_from_refinement(ref, groq, diarization)
-    _log_refinement(call_id, _elapsed_ms(started), failed=segments is None)
-    return segments
+    stored = stored_segments_from_refinement(ref, source)
+    _log_refinement(call_id, _elapsed_ms(started), failed=stored is None)
+    return stored
 
 
-def _refinement_speaker_label(label: str) -> bool:
-    cleaned = label.strip()
-    if cleaned == REPRESENTATIVE_LABEL:
-        return True
-    return bool(_CUSTOMER_LABEL.match(cleaned))
-
-
-def _refinement_role_map_ok(labels: set[str]) -> bool:
-    if not speaker_count_allowed(len(labels)):
-        return False
-    rep = sum(1 for label in labels if label == REPRESENTATIVE_LABEL)
-    customer = sum(1 for label in labels if _CUSTOMER_LABEL.match(label))
-    return rep == 1 and customer == len(labels) - 1 and customer >= 1
-
-
-def _line_ids(line: RefinedLine, by_id: dict[int, dict]) -> list[int] | None:
-    if not line.groq_ids:
-        return None
-    ids: list[int] = []
-    for gid in line.groq_ids:
-        if isinstance(gid, bool) or not isinstance(gid, int) or gid not in by_id:
-            return None
-        if gid not in ids:
-            ids.append(gid)
-    return ids or None
-
-
-def _line_times(line: RefinedLine, ids: list[int], by_id: dict[int, dict]) -> tuple[float, float]:
-    span_start = min(by_id[gid]["start"] for gid in ids)
-    span_end = max(by_id[gid]["end"] for gid in ids)
-    if span_end <= span_start:
-        span_end = span_start + 0.001
-    start = float(line.start)
-    end = float(line.end)
-    inside = span_start - 0.05 <= start < end <= span_end + 0.05
-    if not inside:
-        start, end = span_start, span_end
-    start = min(max(start, span_start), span_end)
-    end = min(max(end, start + 0.001), max(span_end, start + 0.001))
-    return round(start, 3), round(end, 3)
-
-
-def _within_source_words(lines: list[RefinedLine], groq: list[dict]) -> bool:
-    source = sum(len(_WORD.findall(item["text"])) for item in groq)
+def _within_source_words(lines: list[RefinedLine], source: list[dict]) -> bool:
+    original = sum(len(_WORD.findall(item["text"])) for item in source)
     written = sum(len(_WORD.findall(line.text)) for line in lines)
-    return written <= int(source * _WORD_GROWTH) + _WORD_GROWTH_SLACK
+    return written <= int(original * _WORD_GROWTH) + _WORD_GROWTH_SLACK
 
 
 def _seconds(value: object) -> float:

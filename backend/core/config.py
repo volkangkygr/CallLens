@@ -15,7 +15,7 @@ class Settings(BaseSettings):
 
     firebase_service_account_path: str = "serviceAccountKey.json"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: int = 120
     hf_token: str = ""
     address_question_ids: str = "S-001,S-003"
@@ -30,7 +30,9 @@ class Settings(BaseSettings):
     groq_prompt: str = ""
     speech_legacy_clip_mode: bool = False
     enable_llm_transcript_refinement: bool = False
-    transcript_refinement_budget_seconds: int = 40
+    transcript_refinement_timeout_seconds: int = 30
+    transcript_refinement_budget_seconds: int = 100
+    evaluation_gemini_timeout_seconds: int = 30
     evaluation_gemini_budget_seconds: int = 150
     worker_enabled: bool = True
     worker_idle_seconds: int = 10
@@ -110,6 +112,11 @@ GEMINI_MODEL_FALLBACKS = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
     "gemini-3.6-flash",
+)
+TRANSCRIPT_REFINEMENT_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-2.5-flash-lite",
 )
 TURN_SILENCE_RMS = 0.01
 TURN_BLEED_SIMILARITY = 0.85

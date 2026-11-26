@@ -72,6 +72,7 @@ def _mock_gemini_settings(
     groq_api_key: str = "",
 ) -> None:
     settings.gemini_timeout_seconds = timeout
+    settings.evaluation_gemini_timeout_seconds = 30
     settings.gemini_api_key = ""
     settings.evaluation_gemini_budget_seconds = 150
     settings.groq_api_key = groq_api_key
@@ -468,7 +469,9 @@ class ModelOutputTests(unittest.TestCase):
         self.assertNotIn(" ", schema_detail)
 
     def test_gemini_client_uses_configured_timeout_and_short_retries(self):
+        self.assertEqual(Settings.model_fields["gemini_model"].default, "gemini-3.5-flash-lite")
         self.assertEqual(Settings.model_fields["gemini_timeout_seconds"].default, 120)
+        self.assertEqual(Settings.model_fields["evaluation_gemini_timeout_seconds"].default, 30)
         questions = QUESTIONS + [
             {"questionId": "S-006", "text": "Temsilci bekletmeden devam etti mi?", "version": 1}
         ]
@@ -503,8 +506,8 @@ class ModelOutputTests(unittest.TestCase):
         self.assertEqual(seen[0]["model"], "gemini-3.5-flash")
         self.assertEqual(seen[1]["model"], GEMINI_MODEL_FALLBACKS[0])
         http_options = client.call_args.kwargs["http_options"]
-        self.assertEqual(http_options.timeout, 120_000)
-        self.assertEqual(http_options.retry_options.attempts, 3)
+        self.assertEqual(http_options.timeout, 30_000)
+        self.assertEqual(http_options.retry_options.attempts, 1)
         self.assertEqual(http_options.retry_options.initial_delay, 0.5)
         self.assertEqual(http_options.retry_options.max_delay, 2.0)
         self.assertIn(408, http_options.retry_options.http_status_codes)
@@ -667,7 +670,8 @@ class ModelOutputTests(unittest.TestCase):
         self.assertEqual(seen[0]["contents"], seen[1]["contents"])
         self.assertIs(seen[0]["config"].response_schema, seen[1]["config"].response_schema)
         http_options = client.call_args.kwargs["http_options"]
-        self.assertEqual(http_options.timeout, 90_000)
+        self.assertEqual(http_options.timeout, 30_000)
+        self.assertEqual(http_options.retry_options.attempts, 1)
         primary = seen[0]["config"].thinking_config
         fallback = seen[1]["config"].thinking_config
         self.assertEqual(primary.thinking_level, "LOW")
@@ -862,6 +866,9 @@ class ModelOutputTests(unittest.TestCase):
             client.return_value.models.generate_content.side_effect = generate_content
             parsed = generate_json("özet", Note, "secret-key", "gemini-3.5-flash")
         self.assertEqual(parsed.value.text, "kısa not")
+        http_options = client.call_args.kwargs["http_options"]
+        self.assertEqual(http_options.timeout, 90_000)
+        self.assertEqual(http_options.retry_options.attempts, 3)
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
@@ -1034,8 +1041,11 @@ class ModelOutputTests(unittest.TestCase):
 
     def test_settings_expose_gemini_budgets(self):
         loaded = Settings(_env_file=None)
-        self.assertEqual(loaded.transcript_refinement_budget_seconds, 40)
+        self.assertEqual(loaded.transcript_refinement_budget_seconds, 100)
+        self.assertEqual(loaded.transcript_refinement_timeout_seconds, 30)
+        self.assertEqual(loaded.evaluation_gemini_timeout_seconds, 30)
         self.assertEqual(loaded.evaluation_gemini_budget_seconds, 150)
+        self.assertEqual(loaded.gemini_model, "gemini-3.5-flash-lite")
         self.assertEqual(loaded.groq_chat_model, "openai/gpt-oss-120b")
         self.assertEqual(loaded.groq_chat_fallback_model, "qwen/qwen3.8-27b")
 

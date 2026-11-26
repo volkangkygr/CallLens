@@ -438,6 +438,17 @@ class TurnSmoothingTests(unittest.TestCase):
         )
         self.assertEqual([turn["start"] for turn in distant], [12.05])
 
+    def test_clip_turns_excludes_cross_speaker_overlap_from_slice(self):
+        turns = [
+            {"start": 69.0, "end": 84.0, "speaker": "SPEAKER_00"},
+            {"start": 79.8, "end": 80.3, "speaker": "SPEAKER_01"},
+        ]
+        clips = clip_turns(turns, 90.0)
+        windows = [(clip["slice_start"], clip["slice_end"]) for clip in clips]
+        for slice_start, slice_end in windows:
+            overlap = max(0.0, min(slice_end, 80.3) - max(slice_start, 79.8))
+            self.assertLess(overlap, 0.05, msg=(slice_start, slice_end))
+
     def test_padding_is_clamped_to_the_file(self):
         clips = clip_turns(
             [{"start": 0.05, "end": 0.4, "speaker": "SPEAKER_00"}],
@@ -682,6 +693,21 @@ class UniversalSpeechGuardTests(unittest.TestCase):
             self.assertTrue(speech._is_rejected_text(text, [{"no_speech_prob": 0.1}]))
         self.assertFalse(speech._is_rejected_text("Evet", []))
         self.assertFalse(speech._is_rejected_text("İyi günler efendim", None))
+        self.assertFalse(
+            speech._is_rejected_text("Teşekkür ederim, iyi günler.", None)
+        )
+        self.assertTrue(
+            speech._is_rejected_text(
+                "Altyazı ekleyen ve yorumladığı için teşekkürler.",
+                None,
+            )
+        )
+        self.assertTrue(
+            speech._is_rejected_text(
+                "Abone olup izlediğiniz için teşekkürler.",
+                None,
+            )
+        )
         self.assertTrue(
             speech._is_silence_hallucination(
                 [{"no_speech_prob": 0.86, "avg_logprob": -1.51}]
@@ -984,10 +1010,7 @@ class SinglePassAsrTests(unittest.TestCase):
     def test_groq_asr_form_requests_word_timestamps_when_enabled(self):
         with patch.object(speech.settings, "groq_use_word_timestamps", True):
             _fields, arrays = speech._groq_asr_form_fields()
-        self.assertEqual(
-            arrays,
-            {"timestamp_granularities": ["word", "segment"]},
-        )
+        self.assertIsNone(arrays)
 
     def test_groq_asr_form_omits_word_timestamps_when_disabled(self):
         with patch.object(speech.settings, "groq_use_word_timestamps", False):
@@ -1042,6 +1065,70 @@ class SinglePassAsrTests(unittest.TestCase):
             turns,
         )
         self.assertTrue(pieces[0].get("force_mlx_patch"))
+
+    def test_overlapping_similar_text_is_a_repeat(self):
+        piece = {
+            "start": 1.0,
+            "end": 3.0,
+            "text": "faturamı iptal etmek istiyorum",
+            "speaker": "SPEAKER_00",
+        }
+        self.assertTrue(
+            speech._utterance_repeats("faturamı iptal etmek istiyorum", 1.1, 2.9, piece)
+        )
+
+    def test_overlapping_different_speech_is_not_a_repeat(self):
+        piece = {
+            "start": 1.0,
+            "end": 3.0,
+            "text": "faturamı iptal etmek istiyorum",
+            "speaker": "SPEAKER_00",
+        }
+        self.assertFalse(
+            speech._utterance_repeats("hayır o işlem bana ait değil", 1.2, 2.8, piece)
+        )
+
+    def test_contained_fragment_in_overlapping_window_is_a_repeat(self):
+        piece = {
+            "start": 0.0,
+            "end": 4.0,
+            "text": "faturamı iptal etmek istiyorum hemen",
+            "speaker": "SPEAKER_00",
+        }
+        self.assertTrue(
+            speech._utterance_repeats("iptal etmek istiyorum", 0.4, 2.2, piece)
+        )
+
+    def test_same_text_outside_the_window_is_not_a_repeat(self):
+        piece = {
+            "start": 10.0,
+            "end": 12.0,
+            "text": "iyi günler",
+            "speaker": "SPEAKER_01",
+        }
+        self.assertFalse(speech._utterance_repeats("iyi günler", 0.0, 1.0, piece))
+
+    def test_collapse_drops_overlapping_fragment(self):
+        pieces = [
+            {
+                "speaker": "SPEAKER_00",
+                "start": 0.0,
+                "end": 3.0,
+                "text": "faturamı iptal etmek istiyorum",
+            },
+            {
+                "speaker": "SPEAKER_00",
+                "start": 0.2,
+                "end": 2.8,
+                "text": "iptal etmek istiyorum",
+            },
+            {"speaker": "SPEAKER_01", "start": 3.2, "end": 4.0, "text": "tamam"},
+        ]
+        kept = speech._collapse_overlapping_repeats(pieces)
+        self.assertEqual(
+            [item["text"] for item in kept],
+            ["faturamı iptal etmek istiyorum", "tamam"],
+        )
 
 
 if __name__ == "__main__":

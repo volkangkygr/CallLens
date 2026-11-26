@@ -184,9 +184,9 @@ def request_model_evaluation(
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=_gemini_timeout_ms(),
+            timeout=_timeout_ms(settings.evaluation_gemini_timeout_seconds),
             retry_options=types.HttpRetryOptions(
-                attempts=_RETRY_ATTEMPTS,
+                attempts=1,
                 initial_delay=_RETRY_INITIAL_DELAY_SECONDS,
                 max_delay=_RETRY_MAX_DELAY_SECONDS,
                 exp_base=2,
@@ -368,6 +368,8 @@ def generate_json(
     fallback_models: tuple[str, ...] | None = None,
     budget_seconds: int | None = None,
     budget_error_category: str = "evaluation_failed",
+    timeout_seconds: int | None = None,
+    retry_attempts: int | None = None,
 ) -> GeminiJsonResult:
     from google import genai
     from google.genai import types
@@ -375,9 +377,9 @@ def generate_json(
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=_gemini_timeout_ms(),
+            timeout=_timeout_ms(timeout_seconds),
             retry_options=types.HttpRetryOptions(
-                attempts=_RETRY_ATTEMPTS,
+                attempts=_retry_attempts(retry_attempts),
                 initial_delay=_RETRY_INITIAL_DELAY_SECONDS,
                 max_delay=_RETRY_MAX_DELAY_SECONDS,
                 exp_base=2,
@@ -746,10 +748,21 @@ def _response_model(question_count: int):
 
 
 def _gemini_timeout_ms() -> int:
-    seconds = settings.gemini_timeout_seconds
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
-        seconds = _DEFAULT_TIMEOUT_SECONDS
-    return seconds * 1000
+    return _timeout_ms(None)
+
+
+def _timeout_ms(seconds: int | None) -> int:
+    chosen = settings.gemini_timeout_seconds if seconds is None else seconds
+    if isinstance(chosen, bool) or not isinstance(chosen, int) or chosen <= 0:
+        chosen = _DEFAULT_TIMEOUT_SECONDS
+    return chosen * 1000
+
+
+def _retry_attempts(attempts: int | None) -> int:
+    chosen = _RETRY_ATTEMPTS if attempts is None else attempts
+    if isinstance(chosen, bool) or not isinstance(chosen, int) or chosen <= 0:
+        return _RETRY_ATTEMPTS
+    return chosen
 
 
 def _rejected(error: BaseException) -> EvaluationRejected:
