@@ -1,6 +1,9 @@
+import logging
 import re
 import time
 from typing import NamedTuple
+
+logger = logging.getLogger("uvicorn.error")
 
 from pydantic import Field, ValidationError
 
@@ -63,6 +66,33 @@ class EvaluationRejected(Exception):
 class Assessment(NamedTuple):
     kind: str
     evaluation: PreparedEvaluation | None
+
+
+class EvaluationResult(NamedTuple):
+    output: ModelEvaluation
+    model: str
+    evaluation_fallback_used: bool = False
+
+
+class GeminiJsonResult(NamedTuple):
+    value: object
+    model: str
+
+
+def _budget_expired(budget_started: float | None, budget_seconds: int | None) -> bool:
+    if budget_started is None or budget_seconds is None or budget_seconds <= 0:
+        return False
+    return (time.perf_counter() - budget_started) >= float(budget_seconds)
+
+
+def _ensure_gemini_budget(
+    budget_started: float | None,
+    budget_seconds: int | None,
+    *,
+    budget_error_category: str,
+) -> None:
+    if _budget_expired(budget_started, budget_seconds):
+        raise EvaluationRejected(budget_error_category, "GeminiBudget", "timeout")
 
 
 def build_prompt(
@@ -147,7 +177,7 @@ def request_model_evaluation(
     confirmed_roles: dict[str, str] | None = None,
     corrective: bool = False,
     call_id: str | None = None,
-) -> ModelEvaluation:
+) -> EvaluationResult:
     from google import genai
     from google.genai import types
 
@@ -167,15 +197,21 @@ def request_model_evaluation(
     )
     prompt = build_prompt(segments, questions, confirmed_roles, corrective)
     schema = _response_model(len(questions))
+    budget_started = time.perf_counter()
+    budget_seconds = settings.evaluation_gemini_budget_seconds
     try:
-        return _complete_model_evaluation(
+        output = _complete_model_evaluation(
             client,
             model,
             prompt,
             schema,
             call_id=call_id,
             attempt=1,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category="evaluation_failed",
         )
+        return EvaluationResult(output, model)
     except EvaluationRejected:
         raise
     except Exception as error:
@@ -187,6 +223,9 @@ def request_model_evaluation(
             error,
             call_id=call_id,
             attempt=2,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category="evaluation_failed",
         )
 
 
@@ -198,10 +237,20 @@ def _complete_model_evaluation(
     *,
     call_id: str | None = None,
     attempt: int = 1,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
 ) -> ModelEvaluation:
     started = time.perf_counter()
     outcome = "reject"
+    api_status: str | None = None
+    api_message: str | None = None
     try:
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
             response = client.models.generate_content(
                 model=model,
@@ -210,6 +259,7 @@ def _complete_model_evaluation(
             )
         except Exception as error:
             outcome = _gemini_outcome(error)
+            api_status, api_message = _gemini_http_log_fields(error)
             raise error
         try:
             parsed = coerce_model_evaluation(
@@ -226,12 +276,16 @@ def _complete_model_evaluation(
             raise _rejected(error) from None
     finally:
         if call_id:
+            if outcome == "http_404":
+                _warn_dead_gemini_model(call_id, model)
             log_gemini_attempt(
                 call_id,
                 model=model,
                 attempt=attempt,
                 duration_ms=_duration_ms_since(started),
                 outcome=outcome,
+                api_status=api_status,
+                api_message=api_message,
             )
 
 
@@ -248,21 +302,59 @@ def _gemini_outcome(error: BaseException) -> str:
     return "reject"
 
 
-def _generation_config(model: str, schema):
+def _warn_dead_gemini_model(call_id: str | None, model: str) -> None:
+    if not call_id or not model.strip():
+        return
+    token = re.sub(r"[^0-9A-Za-z_.-]+", "_", model.strip())
+    token = re.sub(r"_+", "_", token).strip("_") or "unknown"
+    logger.warning("callId=%s stage=gemini event=dead_model model=%s", call_id, token[:80])
+
+
+def _gemini_http_log_fields(error: BaseException) -> tuple[str | None, str | None]:
+    code = getattr(error, "code", None)
+    if not isinstance(code, int) or isinstance(code, bool) or not 400 <= code <= 599:
+        return None, None
+    status = getattr(error, "status", None)
+    status_token = _status_token(status) if isinstance(status, str) else None
+    raw = getattr(error, "message", None)
+    if not isinstance(raw, str) or not raw.strip():
+        raw = str(error)
+    message = _log_token(raw)
+    if not message:
+        return status_token, None
+    if len(message) > 200:
+        message = message[:200]
+    return status_token, message
+
+
+def _thinking_config(model: str, *, disable_thinking: bool = False):
     from google.genai import types
 
+    if disable_thinking and "flash-lite" in model:
+        return None
     if model.startswith("gemini-2.5"):
-        thinking = types.ThinkingConfig(thinking_budget=0)
-    else:
-        thinking = types.ThinkingConfig(
-            thinking_level=types.ThinkingLevel[GEMINI_THINKING_LEVEL],
+        return types.ThinkingConfig(thinking_budget=0)
+    if disable_thinking:
+        return types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel.MINIMAL,
         )
-    return types.GenerateContentConfig(
-        temperature=0,
-        response_mime_type="application/json",
-        response_schema=schema,
-        thinking_config=thinking,
+    return types.ThinkingConfig(
+        thinking_level=types.ThinkingLevel[GEMINI_THINKING_LEVEL],
     )
+
+
+def _generation_config(model: str, schema, *, disable_thinking: bool = False):
+    from google.genai import types
+
+    thinking = _thinking_config(model, disable_thinking=disable_thinking)
+    fields: dict = {
+        "temperature": 0,
+        "response_mime_type": "application/json",
+        "response_schema": schema,
+    }
+    if thinking is not None:
+        fields["thinking_config"] = thinking
+    return types.GenerateContentConfig(**fields)
 
 
 def generate_json(
@@ -271,7 +363,12 @@ def generate_json(
     api_key: str,
     model: str,
     call_id: str | None = None,
-):
+    *,
+    disable_thinking: bool = False,
+    fallback_models: tuple[str, ...] | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
+) -> GeminiJsonResult:
     from google import genai
     from google.genai import types
 
@@ -289,19 +386,25 @@ def generate_json(
             ),
         ),
     )
+    budget_started = time.perf_counter()
     try:
-        return _complete_schema(
+        value = _complete_schema(
             client,
             model,
             prompt,
             schema,
             call_id=call_id,
             attempt=1,
+            disable_thinking=disable_thinking,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category=budget_error_category,
         )
+        return GeminiJsonResult(value, model)
     except EvaluationRejected:
         raise
     except Exception as error:
-        return _try_fallback_schema(
+        value, used_model = _try_fallback_schema(
             client,
             model,
             prompt,
@@ -309,7 +412,13 @@ def generate_json(
             error,
             call_id=call_id,
             attempt=2,
+            disable_thinking=disable_thinking,
+            fallback_models=fallback_models,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category=budget_error_category,
         )
+        return GeminiJsonResult(value, used_model)
 
 
 def _complete_schema(
@@ -320,18 +429,34 @@ def _complete_schema(
     *,
     call_id: str | None = None,
     attempt: int = 1,
+    disable_thinking: bool = False,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
 ):
     started = time.perf_counter()
     outcome = "reject"
+    api_status: str | None = None
+    api_message: str | None = None
     try:
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
             response = client.models.generate_content(
                 model=model,
                 contents=prompt,
-                config=_generation_config(model, schema),
+                config=_generation_config(
+                    model,
+                    schema,
+                    disable_thinking=disable_thinking,
+                ),
             )
         except Exception as error:
             outcome = _gemini_outcome(error)
+            api_status, api_message = _gemini_http_log_fields(error)
             raise error
         parsed = getattr(response, "parsed", None)
         text = getattr(response, "text", None)
@@ -352,12 +477,16 @@ def _complete_schema(
         raise EvaluationRejected("evaluation_failed", "ModelOutput", "schema_missing")
     finally:
         if call_id:
+            if outcome == "http_404":
+                _warn_dead_gemini_model(call_id, model)
             log_gemini_attempt(
                 call_id,
                 model=model,
                 attempt=attempt,
                 duration_ms=_duration_ms_since(started),
                 outcome=outcome,
+                api_status=api_status,
+                api_message=api_message,
             )
 
 
@@ -370,21 +499,37 @@ def _try_fallback_schema(
     *,
     call_id: str | None = None,
     attempt: int = 2,
-):
+    disable_thinking: bool = False,
+    fallback_models: tuple[str, ...] | None = None,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
+) -> tuple[object, str]:
     if not _should_switch_model(error):
         raise _rejected(error) from None
     last_error: Exception = error
     next_attempt = attempt
-    for candidate in _fallback_models(model):
+    chain = fallback_models if fallback_models is not None else _fallback_models(model)
+    for candidate in chain:
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
-            return _complete_schema(
+            value = _complete_schema(
                 client,
                 candidate,
                 prompt,
                 schema,
                 call_id=call_id,
                 attempt=next_attempt,
+                disable_thinking=disable_thinking,
+                budget_started=budget_started,
+                budget_seconds=budget_seconds,
+                budget_error_category=budget_error_category,
             )
+            return value, candidate
         except EvaluationRejected:
             raise
         except Exception as fallback_error:
@@ -404,21 +549,33 @@ def _try_fallback_models(
     *,
     call_id: str | None = None,
     attempt: int = 2,
-) -> ModelEvaluation:
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
+) -> EvaluationResult:
     if not _should_switch_model(error):
         raise _rejected(error) from None
     last_error: Exception = error
     next_attempt = attempt
     for candidate in _fallback_models(model):
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
-            return _complete_model_evaluation(
+            output = _complete_model_evaluation(
                 client,
                 candidate,
                 prompt,
                 schema,
                 call_id=call_id,
                 attempt=next_attempt,
+                budget_started=budget_started,
+                budget_seconds=budget_seconds,
+                budget_error_category=budget_error_category,
             )
+            return EvaluationResult(output, candidate)
         except EvaluationRejected:
             raise
         except Exception as fallback_error:
@@ -426,7 +583,56 @@ def _try_fallback_models(
             if not _should_switch_model(fallback_error):
                 raise _rejected(fallback_error) from None
         next_attempt += 1
+    if _gemini_chain_exhausted_for_groq(last_error):
+        return _try_groq_evaluation_ring(
+            prompt,
+            schema,
+            last_error,
+            call_id=call_id,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+        )
     raise _rejected(last_error) from None
+
+
+def _gemini_chain_exhausted_for_groq(error: BaseException) -> bool:
+    return (
+        _is_resource_exhausted(error)
+        or _is_not_found(error)
+        or _is_server_error(error)
+    )
+
+
+def _try_groq_evaluation_ring(
+    prompt: str,
+    schema,
+    last_error: BaseException,
+    *,
+    call_id: str | None = None,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+) -> EvaluationResult:
+    api_key = settings.groq_api_key.strip()
+    model = settings.groq_chat_model.strip()
+    if not api_key or not model:
+        raise _rejected(last_error) from None
+    _ensure_gemini_budget(
+        budget_started,
+        budget_seconds,
+        budget_error_category="evaluation_failed",
+    )
+    from workers.groq_evaluation import groq_model_listed, request_groq_model_evaluation
+
+    if not groq_model_listed(api_key, model):
+        raise EvaluationRejected("evaluation_failed", "GroqModel", "not_listed")
+    output, used_model = request_groq_model_evaluation(
+        prompt,
+        schema,
+        api_key,
+        model,
+        call_id=call_id,
+    )
+    return EvaluationResult(output, used_model, True)
 
 
 def _fallback_models(model: str) -> tuple[str, ...]:
@@ -679,6 +885,9 @@ def assess_model_output(
     segments: list[dict],
     questions: list[dict],
     confirmed_roles: dict[str, str] | None = None,
+    *,
+    evaluation_model: str = "",
+    evaluation_fallback_used: bool = False,
 ) -> Assessment:
     if _confirmed_map_supplied(confirmed_roles):
         roles = _confirmed_roles_or_none(confirmed_roles, segments)
@@ -709,6 +918,8 @@ def assess_model_output(
         sentiment=model.sentiment,
         escalation_risk=model.escalationRisk is True,
         knockout_failed=failed,
+        evaluation_model=evaluation_model.strip(),
+        evaluation_fallback_used=evaluation_fallback_used,
     )
     return Assessment("ready", prepared)
 

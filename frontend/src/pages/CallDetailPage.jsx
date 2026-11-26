@@ -10,6 +10,8 @@ import ScoreGauge from "../components/ScoreGauge";
 import { ManualDot, SignalList, StatusBadge } from "../components/Signals";
 import TalkStack from "../components/TalkStack";
 import TurnRail from "../components/TurnRail";
+import AudioMiniPlayer from "../components/AudioMiniPlayer";
+import SectionNav from "../components/SectionNav";
 import Waveform from "../components/Waveform";
 import { useReducedMotion } from "../motion";
 import { auditStatus, formatCallDate, formatScore, formatSeconds, formatShare, sameIdentity, speakerRoleName, uncertaintyBadgeLabel } from "../present";
@@ -131,6 +133,8 @@ export default function CallDetailPage() {
   const { user } = useOutletContext();
   const reduced = useReducedMotion();
   const audioRef = useRef(null);
+  const heroAudioRef = useRef(null);
+  const [miniPlayerVisible, setMiniPlayerVisible] = useState(false);
   const segmentRefs = useRef(new Map());
   const activeTick = useRef(0);
   const roleSync = useRef("");
@@ -340,6 +344,19 @@ export default function CallDetailPage() {
     const nextId = match?.segmentId ?? "";
     setActiveSegmentId((current) => (current === nextId ? current : nextId));
   }, [audioUrl, call]);
+
+  useEffect(() => {
+    const node = heroAudioRef.current;
+    if (!node) {
+      return undefined;
+    }
+    const observer = new IntersectionObserver(
+      ([entry]) => setMiniPlayerVisible(!entry.isIntersecting),
+      { threshold: 0.15, rootMargin: "-72px 0px 0px 0px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [call]);
 
   useEffect(() => {
     if (!activeSegmentId) {
@@ -717,8 +734,18 @@ export default function CallDetailPage() {
         </p>
       ) : null}
       {call.errorMessage ? <p className="mt-3 max-w-xl text-sm text-muted">{call.errorMessage}</p> : null}
-      <div className="dossier-hero mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,0.7fr)]">
-        <div className="glass glass-card relative rounded-3xl p-4">
+      <SectionNav
+        visibleIds={[
+          "section-audio",
+          "section-transcript",
+          "section-evaluation",
+          "section-csat",
+          ...(showRoles ? ["section-roles"] : []),
+          "section-notes",
+        ]}
+      />
+      <div className="dossier-hero mt-2 grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,0.7fr)]">
+        <div id="section-audio" ref={heroAudioRef} className="panel glass-card scroll-mt-28 p-4">
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <StatusBadge call={call} />
             <SignalList call={call} />
@@ -765,7 +792,7 @@ export default function CallDetailPage() {
           ) : null}
         </div>
         <div className="flex flex-col gap-4">
-          <div className="glass glass-card rounded-3xl p-4">
+          <div className="panel glass-card p-4">
             <ScoreGauge
               score={call.currentScore}
               originalScore={call.hasEvaluation ? call.originalScore : null}
@@ -792,7 +819,7 @@ export default function CallDetailPage() {
               <p className="dossier-original mt-2 text-sm text-muted">Özgün AI puanı: {formatScore(call.originalScore)}</p>
             )}
           </div>
-          <div className="glass glass-card rounded-3xl p-4">
+          <div className="panel glass-card p-4">
             <TalkStack call={call} />
             <dl className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
               <div>
@@ -843,7 +870,10 @@ export default function CallDetailPage() {
 
       <div className="split-review mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,42%)_minmax(0,58%)]">
         <div className="review-sticky space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:pr-1">
-          <div className={includeTranscript ? "print-transcript panel p-4" : "print-transcript is-off panel p-4"}>
+          <div
+            id="section-transcript"
+            className={`scroll-mt-28 ${includeTranscript ? "print-transcript panel p-4" : "print-transcript is-off panel p-4"}`}
+          >
             <h2 className="text-base font-semibold">Tam transkript</h2>
             {call.segments.length === 0 ? (
               <p className="mt-3 text-sm text-muted">Transkript henüz yok.</p>
@@ -885,7 +915,7 @@ export default function CallDetailPage() {
         </div>
 
         <div className="space-y-4">
-          <div className="panel p-4">
+          <div id="section-evaluation" className="panel scroll-mt-28 p-4">
             <h2 className="text-base font-semibold">Değerlendirme</h2>
             {call.items.length === 0 ? <p className="mt-3 text-sm text-muted">Değerlendirme henüz yok.</p> : null}
             <ul className="mt-3 flex flex-col gap-3">
@@ -1027,7 +1057,7 @@ export default function CallDetailPage() {
             ) : null}
           </div>
 
-          <div className="panel no-print p-4">
+          <div id="section-csat" className="panel scroll-mt-28 p-4 no-print">
             <button type="button" className="text-base font-semibold" aria-expanded={qrOpen} onClick={() => setQrOpen((open) => !open)}>
               Müşteri bağlantısı
             </button>
@@ -1074,7 +1104,8 @@ export default function CallDetailPage() {
 
           {showRoles ? (
             <details
-              className="panel no-print p-4"
+              id="section-roles"
+              className="panel scroll-mt-28 p-4 no-print"
               {...(call.processingStatus === "Role Review" ? { open: true } : {})}
             >
               <summary className="cursor-pointer text-base font-semibold">
@@ -1108,7 +1139,7 @@ export default function CallDetailPage() {
             </details>
           ) : null}
 
-          <div className="panel p-4">
+          <div id="section-notes" className="panel scroll-mt-28 p-4">
             <button type="button" className="text-base font-semibold" aria-expanded={notesOpen} onClick={() => setNotesOpen((open) => !open)}>
               Not ({call.notes.length})
             </button>
@@ -1171,6 +1202,15 @@ export default function CallDetailPage() {
           </div>
         </div>
       ) : null}
+
+      <AudioMiniPlayer
+        visible={miniPlayerVisible && Boolean(audioUrl)}
+        playing={playing}
+        disabled={!audioUrl}
+        time={playhead.time}
+        duration={playhead.duration}
+        onToggle={togglePlay}
+      />
 
       {deleteDialog ? (
         <div className="no-print fixed inset-0 z-30 grid place-items-center bg-canvas/70 px-4">

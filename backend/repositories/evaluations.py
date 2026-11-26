@@ -145,6 +145,8 @@ def save_completed_evaluation(
                 "errorCategory": None,
                 "errorMessage": None,
                 "evaluationStatus": prepared.status,
+                "evaluationModel": prepared.evaluation_model or None,
+                "evaluationFallbackUsed": True if prepared.evaluation_fallback_used else None,
                 "currentScore": prepared.current_score,
                 "originalScore": prepared.original_score,
                 "isManuallyOverridden": False,

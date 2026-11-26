@@ -3,6 +3,7 @@ import { Link, useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
 import { publishCatalog } from "../catalog";
 import EmptyState from "../components/EmptyState";
+import PageHeader from "../components/PageHeader";
 import ScoreMeter from "../components/ScoreMeter";
 import Skeleton from "../components/Skeleton";
 import { arrangeRepresentatives, sameIdentity } from "../present";
@@ -132,15 +133,16 @@ export default function RepresentativesPage() {
 
   return (
     <section>
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1>Temsilciler</h1>
-          <p className="mt-1 text-sm text-muted">Şirketteki temsilciler. Ad, kimliğin yerine geçmez.</p>
-        </div>
-        <button type="button" onClick={openCreate} className="btn-primary">
-          Temsilci ekle
-        </button>
-      </div>
+      <PageHeader
+        eyebrow="Yönetim"
+        title="Temsilciler"
+        description="Şirketteki temsilciler. Ad, kimliğin yerine geçmez."
+        actions={
+          <button type="button" onClick={openCreate} className="btn-primary">
+            Temsilci ekle
+          </button>
+        }
+      />
 
       {pageError ? (
         <p className="mt-4 text-sm text-danger" role="alert">
@@ -247,12 +249,8 @@ export default function RepresentativesPage() {
       ) : null}
 
       {draft ? (
-        <div className="fixed inset-0 z-30 flex justify-end bg-canvas/60" onMouseDown={() => setDraft(null)}>
-          <form
-            onSubmit={saveDraft}
-            onMouseDown={(event) => event.stopPropagation()}
-            className="glass h-full w-full max-w-md rounded-none border-l p-6"
-          >
+        <div className="drawer-backdrop" onMouseDown={() => setDraft(null)}>
+          <form onSubmit={saveDraft} onMouseDown={(event) => event.stopPropagation()} className="drawer-panel">
             <h2 className="text-base font-semibold">{draft.mode === "create" ? "Yeni temsilci" : "Temsilciyi düzenle"}</h2>
             <p className="mt-2 text-sm text-muted">
               Aynı şirkette aynı ad ikinci kez kaydedilmez. Pasif temsilci yeni yüklemelerde görünmez; eski çağrılardaki adı durur.

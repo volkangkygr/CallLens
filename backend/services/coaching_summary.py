@@ -58,7 +58,7 @@ def _request_actions(prompt: str) -> list[str]:
     except Exception:
         raise CoachingUnavailable from None
     try:
-        return clean_model_actions(parsed.actions)
+        return clean_model_actions(parsed.value.actions)
     except ValueError:
         raise CoachingUnavailable from None
 

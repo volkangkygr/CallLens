@@ -21,6 +21,7 @@ import QuestionsPage from "./pages/QuestionsPage";
 import RepresentativesPage from "./pages/RepresentativesPage";
 import PublicCsatPage from "./pages/PublicCsatPage";
 import UploadCallPage from "./pages/UploadCallPage";
+import { CallLensLogo } from "./components/CallLensLogo";
 
 function signInMessage(code) {
   if (code === "auth/invalid-email") {
@@ -173,45 +174,56 @@ function LoginForm({
   }
 
   return (
-    <main className="grid min-h-screen place-items-center px-4">
-      <form onSubmit={handleSubmit} className="glass glass-card w-full max-w-md rounded-3xl p-8">
-        <h1>CallLens</h1>
-        <p className="mt-2 text-sm text-muted">Şirket değerlendirici hesabınızla giriş yapın.</p>
-        <label className="mt-6 block text-sm font-medium text-ink" htmlFor="email">
-          E-posta
-        </label>
-        <input
-          id="email"
-          type="email"
-          autoComplete="username"
-          value={email}
-          onChange={(event) => onEmailChange(event.target.value)}
-          className="field mt-1"
-        />
-        <label className="mt-4 block text-sm font-medium text-ink" htmlFor="password">
-          Parola
-        </label>
-        <input
-          id="password"
-          type="password"
-          autoComplete="current-password"
-          value={password}
-          onChange={(event) => onPasswordChange(event.target.value)}
-          className="field mt-1"
-        />
-        {error ? (
-          <p className="mt-4 text-sm text-danger" role="alert">
-            {error}
-          </p>
-        ) : null}
-        <button
-          type="submit"
-          disabled={submitting}
-          className="btn-primary mt-6 w-full"
-        >
-          Giriş Yap
-        </button>
-      </form>
+    <main className="login-shell">
+      <div className="login-brand">
+        <CallLensLogo variant="full" theme="dark" size={40} />
+        <h1 className="mt-6">Her görüşmede kaliteyi görünür kılın</h1>
+        <p className="mt-3 max-w-md text-sm text-[var(--sidebar-muted)]">
+          Türkçe çağrı kayıtlarını transkript, rubrik ve müşteri geri bildirimiyle denetleyin.
+        </p>
+        <div className="login-wave" aria-hidden="true">
+          {Array.from({ length: 24 }, (_, index) => (
+            <span key={index} style={{ height: `${20 + (index % 5) * 14}%` }} />
+          ))}
+        </div>
+      </div>
+      <div className="login-panel">
+        <form onSubmit={handleSubmit} className="login-form-card">
+          <CallLensLogo variant="icon" theme="light" size={36} className="mb-1" />
+          <h2 className="text-xl font-semibold text-ink">Giriş</h2>
+          <p className="mt-1 text-sm text-muted">Şirket değerlendirici hesabınızla giriş yapın.</p>
+          <label className="mt-6 block text-xs font-medium text-ink" htmlFor="email">
+            E-posta
+          </label>
+          <input
+            id="email"
+            type="email"
+            autoComplete="username"
+            value={email}
+            onChange={(event) => onEmailChange(event.target.value)}
+            className="field mt-1"
+          />
+          <label className="mt-4 block text-xs font-medium text-ink" htmlFor="password">
+            Parola
+          </label>
+          <input
+            id="password"
+            type="password"
+            autoComplete="current-password"
+            value={password}
+            onChange={(event) => onPasswordChange(event.target.value)}
+            className="field mt-1"
+          />
+          {error ? (
+            <p className="mt-4 text-sm text-danger" role="alert">
+              {error}
+            </p>
+          ) : null}
+          <button type="submit" disabled={submitting} className="btn-primary mt-6 w-full">
+            Giriş Yap
+          </button>
+        </form>
+      </div>
     </main>
   );
 }

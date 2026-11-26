@@ -1,6 +1,7 @@
 import ctypes
 import ctypes.util
 import gc
+import json
 import logging
 import os
 import re
@@ -10,13 +11,19 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 import wave
+import urllib.error
+import urllib.request
 from difflib import SequenceMatcher
 from pathlib import Path
 
 from core.config import (
     AUDIO_FILTER,
     AUDIO_SAMPLE_RATE,
+    GROQ_DIRECT_UPLOAD_SUFFIXES,
+    GROQ_MAX_UPLOAD_BYTES,
+    GROQ_UPLOAD_BITRATE,
     TURN_BLEED_SIMILARITY,
     TURN_CHUNK_MAX_S,
     TURN_CHUNK_MIN_S,
@@ -46,6 +53,7 @@ from core.config import (
 )
 from core.pipeline_log import log_stage
 from services.audio_files import UploadRejected, resolve_stored_audio
+from services.transcript_refinement import refine_transcript
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -54,6 +62,16 @@ DIARIZATION_MODEL = "pyannote/speaker-diarization-3.1"
 DIARIZATION_MIN_SPEAKERS = 2
 DIARIZATION_MAX_SPEAKERS = 4
 _PROC_PIDTASKINFO = 4
+GROQ_ASR_URL = "https://api.groq.com/openai/v1/audio/transcriptions"
+_ASR_PROVIDERS = frozenset({"groq", "mlx", "groq_with_mlx_fallback"})
+_SINGLE_PASS_ORPHAN_MAX_S = 0.5
+_CROSSING_TURN_OVERLAP_S = 1.25
+_CROSSING_TURN_FRACTION = 0.32
+_TURN_MAJORITY_OVERLAP = 0.55
+_GARBLED_SHORT_TOKEN_RATIO = 0.42
+_GARBLED_MIN_TOKENS = 10
+_GROQ_CLIP_MARGIN_S = 0.35
+_GROQ_CLIP_MIN_INSIDE_RATIO = 0.72
 
 
 class SpeechFailed(Exception):
@@ -69,6 +87,92 @@ def exactly_two_speakers(segments: list[dict]) -> bool:
 def speaker_count_allowed(segments: list[dict]) -> bool:
     count = len(_speaker_labels(segments))
     return DIARIZATION_MIN_SPEAKERS <= count <= DIARIZATION_MAX_SPEAKERS
+
+
+def align_asr_segments_to_turns(
+    asr_segments: list[dict],
+    turns: list[dict],
+    *,
+    orphan_max_s: float = _SINGLE_PASS_ORPHAN_MAX_S,
+) -> list[dict]:
+    prepared = _prepared_turns(turns)
+    if not prepared or not asr_segments:
+        return []
+    ordered = sorted(
+        asr_segments,
+        key=lambda item: (_seconds(item.get("start")), _seconds(item.get("end"))),
+    )
+    pieces: list[dict] = []
+    for turn in prepared:
+        texts: list[str] = []
+        window_starts: list[float] = []
+        window_ends: list[float] = []
+        metas: list[dict] = []
+        force_mlx = False
+        turn_index = prepared.index(turn)
+        last_index = len(prepared) - 1
+        for segment in ordered:
+            text = str(segment.get("text", "")).strip()
+            if not text:
+                continue
+            meta = segment.get("asr_meta")
+            if meta is None:
+                meta = {
+                    "avg_logprob": segment.get("avg_logprob"),
+                    "no_speech_prob": segment.get("no_speech_prob"),
+                }
+            meta_list = [meta] if isinstance(meta, dict) else None
+            if _is_rejected_text(text, meta_list):
+                force_mlx = True
+                continue
+            start = _seconds(segment.get("start"))
+            end = _seconds(segment.get("end"))
+            if end <= start:
+                continue
+            if not _segment_belongs_to_turn(
+                start, end, turn, turn_index, last_index, prepared, orphan_max_s
+            ):
+                continue
+            duration = end - start
+            t_mid = (start + end) / 2.0
+            mid_in_turn = _midpoint_in_turn(t_mid, turn, turn_index, last_index)
+            if _asr_crosses_turns(start, end, prepared):
+                force_mlx = True
+                if not mid_in_turn:
+                    continue
+                if duration >= _CROSSING_TURN_OVERLAP_S:
+                    continue
+            texts.append(text)
+            window_starts.append(max(start, turn["start"]))
+            window_ends.append(min(end, turn["end"]))
+            metas.append(meta if isinstance(meta, dict) else {})
+        if not texts:
+            if force_mlx:
+                pieces.append(
+                    {
+                        "speaker": turn["speaker"],
+                        "start": turn["start"],
+                        "end": turn["end"],
+                        "text": "",
+                        "force_mlx_patch": True,
+                    }
+                )
+            continue
+        joined = " ".join(texts).strip()
+        if _is_garbled_text(joined):
+            force_mlx = True
+        piece = {
+            "speaker": turn["speaker"],
+            "start": min(window_starts) if window_starts else turn["start"],
+            "end": max(window_ends) if window_ends else turn["end"],
+            "text": joined,
+            "asr_meta": metas[0] if metas else None,
+        }
+        if force_mlx:
+            piece["force_mlx_patch"] = True
+        pieces.append(piece)
+    pieces.sort(key=lambda item: (item["start"], item["end"], item["speaker"]))
+    return pieces
 
 
 def align_segments(pieces: list[dict], turns: list[dict]) -> list[dict]:
@@ -141,9 +245,17 @@ def build_transcript(
         "align_s": 0.0,
         "total_s": 0.0,
     }
+    speech_obs = {
+        "asr_provider": "",
+        "asr_mode": "",
+        "groq_429": 0,
+        "fallback_mlx": "absent",
+        "mlx_patch_count": 0,
+    }
     segments: list[dict] = []
     samples = None
     normalized: Path | None = None
+    groq_upload: Path | None = None
     failure: str | None = None
     log_stage(call_id, "speech", event="start")
     try:
@@ -195,26 +307,136 @@ def build_transcript(
                 error_category="speech_processing",
             )
             raise SpeechFailed("speech_processing") from None
-        smooth_started = time.perf_counter()
-        duration = len(samples) / AUDIO_SAMPLE_RATE
-        clips = clip_turns(turns, duration, samples)
-        smooth_s = time.perf_counter() - smooth_started
-        try:
-            pieces, load_s, run_s, peak = _transcribe_clips(
-                samples,
-                clips,
-                whisper_prompt(company_name, rubric_texts),
+        prompt = whisper_prompt(company_name, rubric_texts)
+        if settings.speech_legacy_clip_mode:
+            smooth_started = time.perf_counter()
+            duration = len(samples) / AUDIO_SAMPLE_RATE
+            clips = clip_turns(turns, duration, samples)
+            smooth_s = time.perf_counter() - smooth_started
+            try:
+                pieces, load_s, run_s, peak = _transcribe_clips(samples, clips, prompt)
+                metrics["whisper_load_s"] = load_s
+                metrics["transcribe_s"] = run_s
+                metrics["whisper_peak_rss_mb"] = peak
+            except SpeechFailed:
+                raise
+            except Exception:
+                raise SpeechFailed("speech_processing") from None
+            pack_started = time.perf_counter()
+            segments = _segments_from_clips(pieces)
+            metrics["align_s"] = smooth_s + (time.perf_counter() - pack_started)
+            speech_obs["asr_mode"] = "legacy_clips"
+        else:
+            speech_obs["asr_mode"] = "single_pass"
+            provider = _resolve_asr_provider()
+            speech_obs["asr_provider"] = provider
+            duration = len(samples) / AUDIO_SAMPLE_RATE
+            pipeline_started = time.perf_counter()
+            asr_started = time.perf_counter()
+            asr_segments: list[dict] = []
+            groq_429 = 0
+            groq_segment_count = 0
+            mlx_patch_count = 0
+            use_mlx_clips = provider == "mlx"
+            try:
+                if provider != "mlx":
+                    if normalized is None:
+                        raise SpeechFailed("speech_processing")
+                    upload = normalized
+                    if settings.enable_llm_transcript_refinement:
+                        upload, groq_upload = _select_groq_media(path, normalized)
+                    try:
+                        asr_segments, groq_429 = _transcribe_full_groq(upload)
+                        speech_obs["groq_429"] = groq_429
+                        groq_segment_count = len(asr_segments)
+                    except SpeechFailed:
+                        if provider == "groq":
+                            raise
+                        logger.warning(
+                            "callId=%s groq tam dosya başarısız; mlx kesit modu",
+                            call_id,
+                        )
+                        speech_obs["fallback_mlx"] = "present"
+                        use_mlx_clips = True
+            except SpeechFailed:
+                if provider == "groq_with_mlx_fallback" and speech_obs["fallback_mlx"] == "absent":
+                    speech_obs["fallback_mlx"] = "present"
+                    use_mlx_clips = True
+                else:
+                    raise
+            except Exception:
+                if provider == "groq_with_mlx_fallback":
+                    speech_obs["fallback_mlx"] = "present"
+                    use_mlx_clips = True
+                else:
+                    raise SpeechFailed("speech_processing") from None
+            align_started = time.perf_counter()
+            direct_segments: list[dict] | None = None
+            pieces: list[dict] = []
+            try:
+                if use_mlx_clips:
+                    speech_obs["asr_mode"] = "single_pass_mlx_clips"
+                    clips = clip_turns(turns, duration, samples)
+                    pieces, load_s, run_s, peak = _transcribe_clips(samples, clips, prompt)
+                    metrics["whisper_load_s"] = load_s
+                    metrics["whisper_peak_rss_mb"] = peak
+                    metrics["transcribe_s"] = time.perf_counter() - asr_started
+                    mlx_patch_count = len(clips)
+                else:
+                    speech_obs["asr_mode"] = "single_pass_groq"
+                    refined = None
+                    if settings.enable_llm_transcript_refinement:
+                        refined = refine_transcript(call_id, asr_segments, turns)
+                        if refined is not None and not speaker_count_allowed(refined):
+                            refined = None
+                    if refined is not None:
+                        speech_obs["asr_mode"] = "single_pass_groq_refined"
+                        direct_segments = refined
+                        mlx_patch_count = 0
+                        metrics["transcribe_s"] = time.perf_counter() - asr_started
+                    else:
+                        turns_align = _turns_for_groq_alignment(turns)
+                        align_turns = _turns_with_speech_energy(turns_align, samples)
+                        pieces, groq_stats = _pieces_from_groq_segments(asr_segments, turns_align)
+                        pieces, mlx_patch_count = _mlx_patch_turn_gaps(
+                            samples,
+                            align_turns,
+                            pieces,
+                            prompt,
+                        )
+                        metrics["transcribe_s"] = time.perf_counter() - asr_started
+                        logger.info(
+                            "callId=%s groq_stats in=%d out=%d orphans=%d "
+                            "word_groups=%d groq_words_returned=%d "
+                            "groq_speaker_split_segments=%d rejected=%d",
+                            call_id,
+                            groq_stats["groq_segments_in"],
+                            groq_stats["groq_segments_out"],
+                            groq_stats["groq_orphan_assigned"],
+                            groq_stats["groq_word_groups"],
+                            groq_stats["groq_words_returned"],
+                            groq_stats["groq_speaker_split_segments"],
+                            groq_stats["groq_rejected"],
+                        )
+            except SpeechFailed:
+                raise
+            except Exception:
+                raise SpeechFailed("speech_processing") from None
+            speech_obs["mlx_patch_count"] = mlx_patch_count
+            if direct_segments is not None:
+                segments = direct_segments
+            else:
+                kept = _drop_bleed_copies(pieces)
+                for item in kept:
+                    item.pop("score", None)
+                segments = _segments_from_clips(kept)
+            metrics["align_s"] = time.perf_counter() - align_started
+            logger.info(
+                "callId=%s groq_segment_count=%d mlx_turn_patch=%d",
+                call_id,
+                groq_segment_count,
+                mlx_patch_count,
             )
-            metrics["whisper_load_s"] = load_s
-            metrics["transcribe_s"] = run_s
-            metrics["whisper_peak_rss_mb"] = peak
-        except SpeechFailed:
-            raise
-        except Exception:
-            raise SpeechFailed("speech_processing") from None
-        pack_started = time.perf_counter()
-        segments = _segments_from_clips(pieces)
-        metrics["align_s"] = smooth_s + (time.perf_counter() - pack_started)
         if not speaker_count_allowed(segments):
             raise SpeechFailed("speaker_count")
         return sanitize_segments_for_storage(segments)
@@ -224,6 +446,8 @@ def build_transcript(
     finally:
         if normalized is not None:
             normalized.unlink(missing_ok=True)
+        if groq_upload is not None:
+            groq_upload.unlink(missing_ok=True)
         if samples is not None:
             del samples
             gc.collect()
@@ -235,6 +459,13 @@ def build_transcript(
             event="end",
             duration_ms=int(metrics["total_s"] * 1000),
             error_category=failure,
+            asr_provider=speech_obs["asr_provider"] or None,
+            asr_mode=speech_obs["asr_mode"] or None,
+            groq_429=speech_obs["groq_429"] if speech_obs["asr_mode"] == "single_pass" else None,
+            fallback_mlx=speech_obs["fallback_mlx"] if speech_obs["asr_mode"] == "single_pass" else None,
+            mlx_patch_count=(
+                speech_obs["mlx_patch_count"] if speech_obs["asr_mode"] == "single_pass" else None
+            ),
         )
 
 
@@ -261,6 +492,70 @@ def normalize_command(ffmpeg: str, source: str, dest: str) -> list[str]:
         "pcm_s16le",
         dest,
     ]
+
+
+def groq_upload_command(ffmpeg: str, source: str, dest: str) -> list[str]:
+    return [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        source,
+        "-ac",
+        "1",
+        "-ar",
+        str(AUDIO_SAMPLE_RATE),
+        "-b:a",
+        GROQ_UPLOAD_BITRATE,
+        dest,
+    ]
+
+
+def _groq_source_size(source: Path) -> int:
+    try:
+        return source.stat().st_size
+    except OSError:
+        return 0
+
+
+def _groq_uses_original_upload(source: Path) -> bool:
+    if _groq_source_size(source) <= 0 or _groq_source_size(source) > GROQ_MAX_UPLOAD_BYTES:
+        return False
+    return source.suffix.lower() in GROQ_DIRECT_UPLOAD_SUFFIXES
+
+
+def _select_groq_media(source: Path, normalized: Path) -> tuple[Path, Path | None]:
+    if not settings.enable_llm_transcript_refinement:
+        return normalized, None
+    if _groq_uses_original_upload(source):
+        return source, None
+    if _groq_source_size(source) <= GROQ_MAX_UPLOAD_BYTES:
+        return normalized, None
+    try:
+        encoded = _encode_groq_upload(source)
+    except SpeechFailed:
+        return normalized, None
+    return encoded, encoded
+
+
+def _encode_groq_upload(source: Path) -> Path:
+    ffmpeg = _ffmpeg_bin()
+    for suffix in (".mp3", ".ogg"):
+        handle = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+        handle.close()
+        dest = Path(handle.name)
+        command = groq_upload_command(ffmpeg, str(source), str(dest))
+        try:
+            completed = subprocess.run(command, capture_output=True, check=False)
+        except OSError:
+            dest.unlink(missing_ok=True)
+            continue
+        if completed.returncode == 0 and dest.is_file() and dest.stat().st_size > 0:
+            return dest
+        dest.unlink(missing_ok=True)
+    raise SpeechFailed("speech_processing")
 
 
 def smooth_turns(turns: list[dict]) -> list[dict]:
@@ -351,6 +646,792 @@ def _load_wav(path: Path):
     if channels != 1 or rate != AUDIO_SAMPLE_RATE or width != 2:
         raise SpeechFailed("speech_processing")
     return np.frombuffer(frames, dtype="<i2").astype(np.float32) / 32768.0
+
+
+def _resolve_asr_provider() -> str:
+    configured = settings.asr_provider.strip().lower()
+    if configured not in _ASR_PROVIDERS:
+        configured = "groq_with_mlx_fallback"
+    if configured in {"groq", "groq_with_mlx_fallback"} and not settings.groq_api_key.strip():
+        logger.warning("GROQ_API_KEY tanımlı değil; mlx ASR kullanılacak")
+        return "mlx"
+    return configured
+
+
+def _midpoint_in_turn(
+    moment: float,
+    turn: dict,
+    turn_index: int,
+    last_index: int,
+) -> bool:
+    if turn_index < last_index:
+        return turn["start"] <= moment < turn["end"]
+    return turn["start"] <= moment <= turn["end"]
+
+
+def _segment_belongs_to_turn(
+    start: float,
+    end: float,
+    turn: dict,
+    turn_index: int,
+    last_index: int,
+    turns: list[dict],
+    orphan_max_s: float,
+) -> bool:
+    overlap = _overlap(start, end, turn["start"], turn["end"])
+    if overlap <= 0:
+        return False
+    duration = end - start
+    if duration <= 0:
+        return False
+    t_mid = (start + end) / 2.0
+    mid_in_turn = _midpoint_in_turn(t_mid, turn, turn_index, last_index)
+    majority = overlap / duration >= _TURN_MAJORITY_OVERLAP
+    if not mid_in_turn and not majority:
+        return False
+    best_overlap = max(_overlap(start, end, item["start"], item["end"]) for item in turns)
+    if overlap + 1e-6 < best_overlap:
+        return False
+    if overlap + 1e-6 == best_overlap and mid_in_turn:
+        for index, item in enumerate(turns):
+            if index == turn_index:
+                continue
+            other = _overlap(start, end, item["start"], item["end"])
+            if other + 1e-6 < best_overlap:
+                continue
+            if _midpoint_in_turn(t_mid, item, index, last_index):
+                if index > turn_index:
+                    return False
+    if not mid_in_turn and not majority and end - start < orphan_max_s:
+        return False
+    return True
+
+
+def _asr_crosses_turns(start: float, end: float, turns: list[dict]) -> bool:
+    duration = end - start
+    if duration <= 0:
+        return False
+    threshold = min(_CROSSING_TURN_OVERLAP_S, duration * _CROSSING_TURN_FRACTION)
+    hits = 0
+    for turn in turns:
+        if _overlap(start, end, turn["start"], turn["end"]) >= threshold:
+            hits += 1
+            if hits > 1:
+                return True
+    return False
+
+
+def _is_garbled_text(text: str) -> bool:
+    tokens = _normalize_text(text).split()
+    if len(tokens) < _GARBLED_MIN_TOKENS:
+        return False
+    short = sum(1 for token in tokens if len(token) <= 2)
+    if short / len(tokens) >= _GARBLED_SHORT_TOKEN_RATIO:
+        return True
+    avg_len = sum(len(token) for token in tokens) / len(tokens)
+    return avg_len < 3.6
+
+
+def _turn_index_for_time(moment: float, turns: list[dict]) -> int | None:
+    for index, turn in enumerate(turns):
+        if turn["start"] <= moment < turn["end"]:
+            return index
+    if turns:
+        last = turns[-1]
+        if moment == last["end"]:
+            return len(turns) - 1
+    return None
+
+
+def _nearest_turn_index(moment: float, turns: list[dict]) -> int | None:
+    best_index: int | None = None
+    best_distance: float | None = None
+    for index, turn in enumerate(turns):
+        if turn["start"] <= moment <= turn["end"]:
+            return index
+        if moment < turn["start"]:
+            distance = turn["start"] - moment
+        else:
+            distance = moment - turn["end"]
+        if best_distance is None or distance < best_distance:
+            best_distance = distance
+            best_index = index
+    return best_index
+
+
+def _turns_with_speech_energy(turns: list[dict], samples) -> list[dict]:
+    kept: list[dict] = []
+    total = len(samples)
+    for turn in _prepared_turns(turns):
+        start = int(turn["start"] * AUDIO_SAMPLE_RATE)
+        end = int(turn["end"] * AUDIO_SAMPLE_RATE)
+        if start < 0:
+            start = 0
+        if end > total:
+            end = total
+        if end <= start:
+            continue
+        window = samples[start:end]
+        if _is_low_energy(window):
+            continue
+        kept.append(dict(turn))
+    return kept
+
+
+def _audio_media_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".mp3":
+        return "audio/mpeg"
+    if suffix == ".ogg":
+        return "audio/ogg"
+    if suffix == ".m4a":
+        return "audio/mp4"
+    if suffix == ".flac":
+        return "audio/flac"
+    if suffix == ".webm":
+        return "audio/webm"
+    return "audio/wav"
+
+
+def _groq_multipart_body(
+    file_path: Path,
+    fields: dict[str, str],
+    *,
+    array_fields: dict[str, list[str]] | None = None,
+    media_type: str = "audio/wav",
+) -> tuple[bytes, str]:
+    boundary = f"----groq{uuid.uuid4().hex}"
+    chunks: list[bytes] = []
+    for name, value in fields.items():
+        chunks.append(f"--{boundary}\r\n".encode())
+        chunks.append(f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode())
+        chunks.append(f"{value}\r\n".encode())
+    for name, values in (array_fields or {}).items():
+        for value in values:
+            chunks.append(f"--{boundary}\r\n".encode())
+            chunks.append(
+                f'Content-Disposition: form-data; name="{name}"\r\n\r\n'.encode()
+            )
+            chunks.append(f"{value}\r\n".encode())
+    chunks.append(f"--{boundary}\r\n".encode())
+    filename = file_path.name
+    chunks.append(
+        f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode()
+    )
+    chunks.append(f"Content-Type: {media_type}\r\n\r\n".encode())
+    chunks.append(file_path.read_bytes())
+    chunks.append(b"\r\n")
+    chunks.append(f"--{boundary}--\r\n".encode())
+    return b"".join(chunks), f"multipart/form-data; boundary={boundary}"
+
+
+def _parse_groq_verbose_segments(payload: dict) -> list[dict]:
+    raw = payload.get("segments")
+    if not isinstance(raw, list):
+        text = str(payload.get("text", "")).strip()
+        if not text:
+            return []
+        duration = _seconds(payload.get("duration"))
+        return [
+            {
+                "start": 0.0,
+                "end": duration if duration > 0 else 0.001,
+                "text": text,
+                "asr_meta": {"avg_logprob": None, "no_speech_prob": None},
+            }
+        ]
+    segments: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text", "")).strip()
+        if not text:
+            continue
+        start = _seconds(item.get("start"))
+        end = _seconds(item.get("end"))
+        if end <= start:
+            end = start + 0.001
+        words = _groq_words_from_segment(item)
+        segments.append(
+            {
+                "start": start,
+                "end": end,
+                "text": text,
+                "words": words,
+                "avg_logprob": item.get("avg_logprob"),
+                "no_speech_prob": item.get("no_speech_prob"),
+                "asr_meta": {
+                    "avg_logprob": item.get("avg_logprob"),
+                    "no_speech_prob": item.get("no_speech_prob"),
+                },
+            }
+        )
+    return segments
+
+
+def _groq_words_from_segment(item: dict) -> list[dict]:
+    raw = item.get("words")
+    if not isinstance(raw, list):
+        return []
+    words: list[dict] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        text = str(entry.get("word", entry.get("text", ""))).strip()
+        if not text:
+            continue
+        start = _seconds(entry.get("start"))
+        end = _seconds(entry.get("end"))
+        if end < start:
+            end = start
+        words.append({"start": start, "end": end, "text": text})
+    words.sort(key=lambda word: (word["start"], word["end"], word["text"]))
+    return words
+
+
+def _groq_asr_form_fields() -> tuple[dict[str, str], dict[str, list[str]] | None]:
+    fields = {
+        "model": settings.groq_asr_model.strip() or "whisper-large-v3",
+        "language": WHISPER_LANGUAGE,
+        "response_format": "verbose_json",
+        "temperature": "0",
+    }
+    array_fields: dict[str, list[str]] | None = None
+    if settings.groq_use_word_timestamps is True:
+        array_fields = {"timestamp_granularities": ["word", "segment"]}
+    return fields, array_fields
+
+
+def _transcribe_full_groq(wav_path: Path) -> tuple[list[dict], int]:
+    api_key = settings.groq_api_key.strip()
+    if not api_key:
+        raise SpeechFailed("speech_processing")
+    fields, array_fields = _groq_asr_form_fields()
+    body, content_type = _groq_multipart_body(
+        wav_path,
+        fields,
+        array_fields=array_fields,
+        media_type=_audio_media_type(wav_path),
+    )
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": content_type,
+        "Accept": "application/json",
+        "User-Agent": "CallLens-asr-single-pass/1.0",
+    }
+    max_retries = max(0, int(settings.groq_max_429_retries))
+    timeout = max(30, int(settings.groq_asr_timeout))
+    attempt = 0
+    groq_429 = 0
+    while True:
+        request = urllib.request.Request(GROQ_ASR_URL, data=body, headers=headers, method="POST")
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read().decode("utf-8", errors="replace")
+        except urllib.error.HTTPError as error:
+            if error.code == 429 and attempt < max_retries:
+                groq_429 += 1
+                retry_after = error.headers.get("Retry-After")
+                wait_s = 60.0
+                if retry_after:
+                    try:
+                        wait_s = float(retry_after)
+                    except ValueError:
+                        pass
+                time.sleep(max(0.0, wait_s))
+                attempt += 1
+                continue
+            raise SpeechFailed("speech_processing") from error
+        except urllib.error.URLError as error:
+            raise SpeechFailed("speech_processing") from error
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError as error:
+            raise SpeechFailed("speech_processing") from error
+        if not isinstance(payload, dict):
+            raise SpeechFailed("speech_processing")
+        return _parse_groq_verbose_segments(payload), groq_429
+
+
+def _transcribe_full_mlx(samples, prompt: str) -> tuple[list[dict], float, float, float]:
+    import mlx.core as mx
+    import mlx_whisper
+    from mlx_whisper.transcribe import ModelHolder
+
+    load_started = time.perf_counter()
+    ModelHolder.get_model(WHISPER_MODEL, mx.float16)
+    load_s = time.perf_counter() - load_started
+    peak = _rss_mb()
+    active_prompt = prompt if isinstance(prompt, str) and prompt.strip() else WHISPER_INITIAL_PROMPT
+    try:
+        run_started = time.perf_counter()
+        result = mlx_whisper.transcribe(
+            samples,
+            path_or_hf_repo=WHISPER_MODEL,
+            language=WHISPER_LANGUAGE,
+            temperature=WHISPER_TEMPERATURE,
+            condition_on_previous_text=WHISPER_CONDITION_ON_PREVIOUS_TEXT,
+            compression_ratio_threshold=WHISPER_COMPRESSION_RATIO_THRESHOLD,
+            no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
+            word_timestamps=WHISPER_WORD_TIMESTAMPS,
+            initial_prompt=active_prompt,
+            verbose=None,
+        )
+        peak = max(peak, _rss_mb())
+        segments = _mlx_result_segments(result)
+        run_s = time.perf_counter() - run_started
+        return segments, load_s, run_s, peak
+    finally:
+        ModelHolder.model = None
+        ModelHolder.model_path = None
+        mx.clear_cache()
+        gc.collect()
+
+
+def _mlx_result_segments(result: object) -> list[dict]:
+    if not isinstance(result, dict):
+        return []
+    raw = result.get("segments")
+    if not isinstance(raw, list):
+        text = str(result.get("text", "")).strip()
+        if not text or _is_rejected_text(text, None):
+            return []
+        return [{"start": 0.0, "end": 0.001, "text": text, "asr_meta": None}]
+    segments: list[dict] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        text = str(item.get("text", "")).strip()
+        if not text:
+            continue
+        start = _seconds(item.get("start"))
+        end = _seconds(item.get("end"))
+        if end <= start:
+            end = start + 0.001
+        meta = [{"avg_logprob": item.get("avg_logprob"), "no_speech_prob": item.get("no_speech_prob")}]
+        if _is_rejected_text(text, meta):
+            continue
+        segments.append(
+            {
+                "start": start,
+                "end": end,
+                "text": text,
+                "asr_meta": {
+                    "avg_logprob": item.get("avg_logprob"),
+                    "no_speech_prob": item.get("no_speech_prob"),
+                },
+            }
+        )
+    return segments
+
+
+_GROQ_NEAREST_TURN_S = 1.5
+_GROQ_ORPHAN_MAX_GAP_S = 120.0
+
+
+def _turns_for_groq_alignment(turns: list[dict]) -> list[dict]:
+    smooth = smooth_turns(turns)
+    speakers = {turn["speaker"] for turn in _prepared_turns(smooth)}
+    if len(speakers) > DIARIZATION_MAX_SPEAKERS:
+        return smooth_turns(keep_two_dominant_speakers(turns))
+    return smooth
+
+
+def _assign_speaker_or_orphan(start: float, end: float, turns: list[dict]) -> tuple[str | None, bool]:
+    prepared = _prepared_turns(turns)
+    if not prepared:
+        return None, False
+    speaker = _speaker_for_interval(start, end, prepared)
+    if speaker is not None:
+        return speaker, False
+    speaker = _nearest_speaker(start, end, prepared, _GROQ_NEAREST_TURN_S)
+    if speaker is not None:
+        return speaker, False
+    speaker = _nearest_speaker(start, end, prepared, _GROQ_ORPHAN_MAX_GAP_S)
+    if speaker is not None:
+        return speaker, True
+    moment = (start + end) / 2.0
+    speaker = _dominant_speaker_near(moment, prepared)
+    if speaker is not None:
+        return speaker, True
+    return prepared[0]["speaker"], True
+
+
+def _dominant_speaker_near(moment: float, turns: list[dict]) -> str | None:
+    if not turns:
+        return None
+    best_label: str | None = None
+    best_key: tuple | None = None
+    for turn in turns:
+        if turn["start"] <= moment <= turn["end"]:
+            return turn["speaker"]
+        center = (turn["start"] + turn["end"]) / 2.0
+        distance = abs(moment - center)
+        duration = max(turn["end"] - turn["start"], 0.001)
+        key = (distance, -duration, turn["start"], turn["speaker"])
+        if best_key is None or key < best_key:
+            best_key = key
+            best_label = turn["speaker"]
+    return best_label
+
+
+def _labeled_groq_groups(groups: list[dict]) -> list[dict]:
+    pieces: list[dict] = []
+    for group in groups:
+        text = " ".join(group["texts"]).strip()
+        if not text:
+            continue
+        pieces.append(
+            {
+                "speaker": group["speaker"],
+                "start": group["start"],
+                "end": group["end"],
+                "text": text,
+            }
+        )
+    return pieces
+
+
+def _label_words_groq(words: list[dict], turns: list[dict]) -> tuple[list[dict], int]:
+    orphans = 0
+    groups: list[dict] = []
+    prepared = _prepared_turns(turns)
+    for word in words:
+        speaker = _speaker_for_word(word["start"], word["end"], prepared)
+        orphan = False
+        if speaker is None:
+            speaker, orphan = _assign_speaker_or_orphan(word["start"], word["end"], prepared)
+            if speaker is None:
+                continue
+            if orphan:
+                orphans += 1
+        if groups and groups[-1]["speaker"] == speaker:
+            groups[-1]["end"] = word["end"]
+            groups[-1]["texts"].append(word["text"])
+            continue
+        groups.append(
+            {
+                "speaker": speaker,
+                "start": word["start"],
+                "end": word["end"],
+                "texts": [word["text"]],
+            }
+        )
+    return _labeled_groq_groups(groups), orphans
+
+
+def _pieces_from_groq_segments(
+    asr_segments: list[dict],
+    turns: list[dict],
+) -> tuple[list[dict], dict[str, int]]:
+    prepared = _prepared_turns(turns)
+    stats = {
+        "groq_segments_in": 0,
+        "groq_segments_out": 0,
+        "groq_orphan_assigned": 0,
+        "groq_word_groups": 0,
+        "groq_words_returned": 0,
+        "groq_speaker_split_segments": 0,
+        "groq_rejected": 0,
+    }
+    if not prepared or not asr_segments:
+        return [], stats
+    ordered = sorted(
+        asr_segments,
+        key=lambda item: (_seconds(item.get("start")), _seconds(item.get("end"))),
+    )
+    pieces: list[dict] = []
+    for segment in ordered:
+        stats["groq_segments_in"] += 1
+        text = str(segment.get("text", "")).strip()
+        meta = segment.get("asr_meta")
+        if meta is None:
+            meta = {
+                "avg_logprob": segment.get("avg_logprob"),
+                "no_speech_prob": segment.get("no_speech_prob"),
+            }
+        meta_list = [meta] if isinstance(meta, dict) else None
+        if text and _is_rejected_text(text, meta_list):
+            stats["groq_rejected"] += 1
+            continue
+        raw_words = segment.get("words")
+        if isinstance(raw_words, list) and raw_words:
+            words = _groq_words_from_segment({"words": raw_words})
+            if not words:
+                words = _prepared_words(raw_words)
+            if not words:
+                pass
+            else:
+                stats["groq_words_returned"] += len(words)
+                labeled, orphans = _label_words_groq(words, prepared)
+                stats["groq_orphan_assigned"] += orphans
+                stats["groq_word_groups"] += len(labeled)
+                if len(labeled) > 1:
+                    stats["groq_speaker_split_segments"] += 1
+                pieces.extend(labeled)
+                continue
+        if not text:
+            continue
+        start = _seconds(segment.get("start"))
+        end = _seconds(segment.get("end"))
+        if end <= start:
+            end = start + 0.001
+        speaker, orphan = _assign_speaker_or_orphan(start, end, prepared)
+        if speaker is None:
+            continue
+        if orphan:
+            stats["groq_orphan_assigned"] += 1
+        pieces.append(
+            {
+                "speaker": speaker,
+                "start": start,
+                "end": end,
+                "text": text,
+                "asr_meta": meta if isinstance(meta, dict) else None,
+            }
+        )
+    stats["groq_segments_out"] = len(pieces)
+    pieces.sort(key=lambda item: (item["start"], item["end"], item["speaker"]))
+    return pieces, stats
+
+
+def _count_groq_eligible_clips(clips: list[dict], asr_segments: list[dict]) -> int:
+    eligible = 0
+    for clip in clips:
+        _, confident = _groq_text_for_window(
+            asr_segments,
+            float(clip["slice_start"]),
+            float(clip["slice_end"]),
+        )
+        if confident:
+            eligible += 1
+    return eligible
+
+
+def _groq_text_for_window(
+    asr_segments: list[dict],
+    window_start: float,
+    window_end: float,
+) -> tuple[str, bool]:
+    if window_end <= window_start:
+        return "", False
+    selected: list[dict] = []
+    for segment in asr_segments:
+        start = _seconds(segment.get("start"))
+        end = _seconds(segment.get("end"))
+        if end <= start:
+            continue
+        inside_start = max(start, window_start)
+        inside_end = min(end, window_end)
+        inside = inside_end - inside_start
+        if inside <= 0:
+            continue
+        duration = end - start
+        margin_out = max(0.0, window_start - start) + max(0.0, end - window_end)
+        if margin_out > _GROQ_CLIP_MARGIN_S:
+            return "", False
+        if inside / duration < _GROQ_CLIP_MIN_INSIDE_RATIO:
+            return "", False
+        text = str(segment.get("text", "")).strip()
+        if not text:
+            continue
+        meta = segment.get("asr_meta")
+        if meta is None:
+            meta = {
+                "avg_logprob": segment.get("avg_logprob"),
+                "no_speech_prob": segment.get("no_speech_prob"),
+            }
+        meta_list = [meta] if isinstance(meta, dict) else None
+        if _is_rejected_text(text, meta_list):
+            return "", False
+        selected.append({"start": start, "text": text})
+    if not selected:
+        return "", False
+    selected.sort(key=lambda item: item["start"])
+    joined = " ".join(item["text"] for item in selected).strip()
+    if not joined:
+        return "", False
+    return joined, True
+
+
+def _transcribe_groq_hybrid_clips(
+    samples,
+    clips: list[dict],
+    asr_segments: list[dict],
+    prompt: str | None = None,
+) -> tuple[list[dict], float, float, float, int, int]:
+    import mlx.core as mx
+    import mlx_whisper
+    from mlx_whisper.transcribe import ModelHolder
+
+    load_s = 0.0
+    peak = _rss_mb()
+    groq_hits = 0
+    mlx_hits = 0
+    mlx_active = False
+    run_started = time.perf_counter()
+    pieces: list[dict] = []
+    total = len(samples)
+    active_prompt = prompt if isinstance(prompt, str) and prompt.strip() else WHISPER_INITIAL_PROMPT
+    try:
+        for clip in clips:
+            groq_text, confident = _groq_text_for_window(
+                asr_segments,
+                float(clip["slice_start"]),
+                float(clip["slice_end"]),
+            )
+            if confident:
+                text, score = groq_text, None
+                groq_hits += 1
+            else:
+                if not mlx_active:
+                    load_started = time.perf_counter()
+                    ModelHolder.get_model(WHISPER_MODEL, mx.float16)
+                    load_s = time.perf_counter() - load_started
+                    peak = max(peak, _rss_mb())
+                    mlx_active = True
+                mlx_hits += 1
+                text, score = _decode_slice(
+                    mlx_whisper,
+                    samples,
+                    total,
+                    clip["slice_start"],
+                    clip["slice_end"],
+                    active_prompt,
+                )
+                peak = max(peak, _rss_mb())
+                alternate = _better_alternate(
+                    mlx_whisper,
+                    samples,
+                    total,
+                    clip,
+                    text,
+                    score,
+                    active_prompt,
+                )
+                if alternate is not None:
+                    text, score = alternate
+                    peak = max(peak, _rss_mb())
+            if not text:
+                continue
+            pieces.append(
+                {
+                    "speaker": clip["speaker"],
+                    "start": clip["start"],
+                    "end": clip["end"],
+                    "text": text,
+                    "score": score,
+                }
+            )
+        run_s = time.perf_counter() - run_started
+        return pieces, load_s, run_s, peak, groq_hits, mlx_hits
+    finally:
+        if mlx_active:
+            ModelHolder.model = None
+            ModelHolder.model_path = None
+            mx.clear_cache()
+            gc.collect()
+
+
+def _piece_overlap(piece: dict, turn: dict) -> float:
+    return _overlap(piece["start"], piece["end"], turn["start"], turn["end"])
+
+
+def _mlx_patch_turn_gaps(
+    samples,
+    turns: list[dict],
+    pieces: list[dict],
+    prompt: str,
+) -> tuple[list[dict], int]:
+    import mlx.core as mx
+    import mlx_whisper
+    from mlx_whisper.transcribe import ModelHolder
+
+    prepared = _prepared_turns(turns)
+    if not prepared:
+        return pieces, 0
+    total = len(samples)
+    patched = [dict(item) for item in pieces]
+    patch_count = 0
+    ModelHolder.get_model(WHISPER_MODEL, mx.float16)
+    try:
+        for turn in prepared:
+            start = int(turn["start"] * AUDIO_SAMPLE_RATE)
+            end = int(turn["end"] * AUDIO_SAMPLE_RATE)
+            if start < 0:
+                start = 0
+            if end > total:
+                end = total
+            if end <= start or _is_low_energy(samples[start:end]):
+                continue
+            covering = [piece for piece in patched if _piece_overlap(piece, turn) > 0]
+            needs_patch = not covering
+            if not needs_patch:
+                for piece in covering:
+                    if piece.get("force_mlx_patch"):
+                        needs_patch = True
+                        break
+                    meta = piece.get("asr_meta")
+                    meta_list = [meta] if isinstance(meta, dict) else None
+                    raw_text = str(piece.get("text", ""))
+                    if _is_rejected_text(raw_text, meta_list):
+                        needs_patch = True
+                        break
+                    if not raw_text.strip():
+                        needs_patch = True
+                        break
+                    if _is_garbled_text(raw_text):
+                        needs_patch = True
+                        break
+            if not needs_patch:
+                continue
+            text, score = _decode_slice(
+                mlx_whisper,
+                samples,
+                total,
+                turn["start"],
+                turn["end"],
+                prompt,
+            )
+            if not text:
+                continue
+            patch_count += 1
+            replaced = False
+            for index, piece in enumerate(patched):
+                if _piece_overlap(piece, turn) > 0:
+                    start_t = float(piece.get("start", turn["start"]))
+                    end_t = float(piece.get("end", turn["end"]))
+                    patched[index] = {
+                        "speaker": turn["speaker"],
+                        "start": start_t,
+                        "end": end_t,
+                        "text": text,
+                        "score": score,
+                    }
+                    patched[index].pop("force_mlx_patch", None)
+                    patched[index].pop("asr_meta", None)
+                    replaced = True
+                    break
+            if not replaced:
+                patched.append(
+                    {
+                        "speaker": turn["speaker"],
+                        "start": turn["start"],
+                        "end": turn["end"],
+                        "text": text,
+                        "score": score,
+                    }
+                )
+        for item in patched:
+            item.pop("force_mlx_patch", None)
+            item.pop("asr_meta", None)
+        patched.sort(key=lambda item: (item["start"], item["end"], item["speaker"]))
+        return patched, patch_count
+    finally:
+        ModelHolder.model = None
+        ModelHolder.model_path = None
+        mx.clear_cache()
+        gc.collect()
 
 
 def _transcribe_clips(

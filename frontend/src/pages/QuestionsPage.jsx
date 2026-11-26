@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
 import EmptyState from "../components/EmptyState";
+import PageHeader from "../components/PageHeader";
 import Skeleton from "../components/Skeleton";
 
 export default function QuestionsPage() {
@@ -99,17 +100,18 @@ export default function QuestionsPage() {
 
   return (
     <section>
-      <div className="flex items-center justify-between gap-4">
-        <h1>Sorular</h1>
-        {draft ? null : (
-          <button type="button" onClick={openCreate} className="btn-primary">
-            Yeni soru
-          </button>
-        )}
-      </div>
-      <p className="mt-2 max-w-2xl text-sm text-muted">
-        Evet başarılı davranıştır. Ağırlıklar eşittir. Zorunlu Hayır, kritik ihlal işaretler; puan formülü değişmez.
-      </p>
+      <PageHeader
+        eyebrow="Yönetim"
+        title="Soru kriterleri"
+        description="Evet başarılı davranıştır. Ağırlıklar eşittir. Zorunlu Hayır kritik ihlal işaretler; puan formülü değişmez."
+        actions={
+          draft ? null : (
+            <button type="button" onClick={openCreate} className="btn-primary">
+              Yeni soru
+            </button>
+          )
+        }
+      />
 
       {draft?.mode === "create" ? (
         <QuestionForm

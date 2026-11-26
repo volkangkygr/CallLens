@@ -61,12 +61,12 @@ export default function CommandPalette({ open, onClose }) {
   const activeId = items[activeIndex]?.id ?? "";
 
   return (
-    <div className="fixed inset-0 z-40 grid place-items-start justify-center bg-canvas/50 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-40 grid place-items-start justify-center bg-canvas/55 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Komut paleti"
-        className="glass w-full max-w-xl overflow-hidden rounded-3xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-[var(--glass-bg-strong)] shadow-[var(--glass-shadow)]"
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={onKeyDown}
       >

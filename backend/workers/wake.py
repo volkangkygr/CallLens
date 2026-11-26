@@ -1,7 +1,12 @@
 import asyncio
 
+from core.config import settings
+
 _wake = asyncio.Event()
-IDLE_SECONDS = 10
+
+
+def worker_idle_seconds() -> float:
+    return max(1.0, float(settings.worker_idle_seconds))
 
 
 def request_worker_wake() -> None:

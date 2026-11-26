@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { apiRequest, apiUpload } from "../api";
 import { classifyLocalFile, suggestRepresentativeId } from "../bulkUpload";
+import PageHeader from "../components/PageHeader";
 import Skeleton from "../components/Skeleton";
 import { sameIdentity } from "../present";
 
@@ -117,8 +118,11 @@ export default function UploadCallPage() {
 
   return (
     <section className="max-w-2xl">
-      <h1>Çağrı Yükle</h1>
-      <p className="mt-1 text-sm text-muted">Dosyalar sırayla tek kuyruğa yazılır.</p>
+      <PageHeader
+        eyebrow="İnceleme"
+        title="Çağrı Yükle"
+        description="Kayıtları kuyruğa ekleyin; dosyalar mevcut kurala göre sırayla işlenir."
+      />
       <ul className="mt-3 flex flex-wrap gap-2 text-xs text-muted">
         <li className="rounded-full border border-line px-3 py-1">MP3 / WAV</li>
         <li className="rounded-full border border-line px-3 py-1">En fazla 50 MB</li>

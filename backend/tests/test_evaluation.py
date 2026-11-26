@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,8 @@ from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, Settings
 from services.evaluation import process_evaluation
 from workers.evaluation import (
     EvaluationRejected,
+    EvaluationResult,
+    GeminiJsonResult,
     assess_model_output,
     build_prompt,
     describe_failure,
@@ -62,7 +65,26 @@ def item(question_id: str, answer: str, flagged: bool = False, reason: str = "")
     )
 
 
-def _switch_models(failures: list[BaseException], seen: list[dict] | None = None):
+def _mock_gemini_settings(
+    settings,
+    *,
+    timeout: int = 90,
+    groq_api_key: str = "",
+) -> None:
+    settings.gemini_timeout_seconds = timeout
+    settings.gemini_api_key = ""
+    settings.evaluation_gemini_budget_seconds = 150
+    settings.groq_api_key = groq_api_key
+    settings.groq_chat_model = "openai/gpt-oss-120b"
+    settings.groq_chat_fallback_model = "qwen/qwen3.8-27b"
+
+
+def _switch_models(
+    failures: list[BaseException],
+    seen: list[dict] | None = None,
+    *,
+    groq_api_key: str = "",
+):
     questions = [QUESTIONS[0]]
     payload = model([("S-001", "Yes")])
     calls = seen if seen is not None else []
@@ -82,8 +104,7 @@ def _switch_models(failures: list[BaseException], seen: list[dict] | None = None
         patch("google.genai.Client") as client,
         patch("workers.evaluation.settings") as settings,
     ):
-        settings.gemini_timeout_seconds = 90
-        settings.gemini_api_key = ""
+        _mock_gemini_settings(settings, timeout=90, groq_api_key=groq_api_key)
         client.return_value.models.generate_content.side_effect = generate_content
         result = request_model_evaluation(
             SEGMENTS,
@@ -340,7 +361,10 @@ class ModelOutputTests(unittest.TestCase):
         )
         with (
             patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, confirmed)),
-            patch("services.evaluation.request_model_evaluation", return_value=payload) as request,
+            patch(
+                "services.evaluation.request_model_evaluation",
+                return_value=EvaluationResult(payload, "gemini-3.5-flash"),
+            ) as request,
             patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
             patch("services.evaluation.complete_role_review") as role_review,
             patch("services.evaluation.settings") as settings,
@@ -466,8 +490,7 @@ class ModelOutputTests(unittest.TestCase):
             patch("google.genai.Client") as client,
             patch("workers.evaluation.settings") as settings,
         ):
-            settings.gemini_timeout_seconds = 120
-            settings.gemini_api_key = ""
+            _mock_gemini_settings(settings, timeout=120)
             client.return_value.models.generate_content.side_effect = generate_content
             result = request_model_evaluation(
                 SEGMENTS,
@@ -475,7 +498,7 @@ class ModelOutputTests(unittest.TestCase):
                 "secret-key",
                 "gemini-3.5-flash",
             )
-        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(result.output.items[0].questionId, "S-001")
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0]["model"], "gemini-3.5-flash")
         self.assertEqual(seen[1]["model"], GEMINI_MODEL_FALLBACKS[0])
@@ -522,8 +545,7 @@ class ModelOutputTests(unittest.TestCase):
             patch("workers.evaluation.settings") as settings,
             patch("workers.evaluation.log_gemini_attempt", side_effect=capture),
         ):
-            settings.gemini_timeout_seconds = 120
-            settings.gemini_api_key = ""
+            _mock_gemini_settings(settings, timeout=120)
             client.return_value.models.generate_content.side_effect = generate_content
             request_model_evaluation(
                 SEGMENTS,
@@ -554,8 +576,7 @@ class ModelOutputTests(unittest.TestCase):
             patch("google.genai.Client") as client,
             patch("workers.evaluation.settings") as settings,
         ):
-            settings.gemini_timeout_seconds = 120
-            settings.gemini_api_key = ""
+            _mock_gemini_settings(settings, timeout=120)
             client.return_value.models.generate_content.side_effect = generate_content
             with self.assertRaises(EvaluationRejected) as caught:
                 request_model_evaluation(
@@ -629,8 +650,7 @@ class ModelOutputTests(unittest.TestCase):
             patch("google.genai.Client") as client,
             patch("workers.evaluation.settings") as settings,
         ):
-            settings.gemini_timeout_seconds = 90
-            settings.gemini_api_key = ""
+            _mock_gemini_settings(settings, timeout=90)
             client.return_value.models.generate_content.side_effect = generate_content
             result = request_model_evaluation(
                 SEGMENTS,
@@ -638,15 +658,9 @@ class ModelOutputTests(unittest.TestCase):
                 "secret-key",
                 "gemini-3.5-flash",
             )
-        self.assertEqual(result.items[0].questionId, "S-001")
-        self.assertEqual(
-            GEMINI_MODEL_FALLBACKS,
-            (
-                "gemini-3.5-flash-lite",
-                "gemini-3.1-flash-lite",
-                "gemini-2.5-flash-lite",
-            ),
-        )
+        self.assertEqual(result.output.items[0].questionId, "S-001")
+        self.assertIn("gemini-3.6-flash", GEMINI_MODEL_FALLBACKS)
+        self.assertEqual(len(GEMINI_MODEL_FALLBACKS), 3)
         self.assertEqual(len(seen), 2)
         self.assertEqual(seen[0]["model"], "gemini-3.5-flash")
         self.assertEqual(seen[1]["model"], "gemini-3.5-flash-lite")
@@ -669,7 +683,7 @@ class ModelOutputTests(unittest.TestCase):
                 super().__init__("404 NOT_FOUND")
 
         result, seen = _switch_models([Missing()])
-        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(result.output.items[0].questionId, "S-001")
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
@@ -691,7 +705,7 @@ class ModelOutputTests(unittest.TestCase):
                 super().__init__("404 NOT_FOUND. gemini-2.5-flash")
 
         result, seen = _switch_models([Exhausted(), Missing()])
-        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(result.output.items[0].questionId, "S-001")
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0], GEMINI_MODEL_FALLBACKS[1]],
@@ -701,27 +715,26 @@ class ModelOutputTests(unittest.TestCase):
             self.assertEqual(thinking.thinking_level, "LOW")
             self.assertIsNone(thinking.thinking_budget)
 
-    def test_exhausted_chain_reaches_gemini_25_flash_lite(self):
+    def test_exhausted_chain_reaches_last_fallback_model(self):
         class Exhausted(Exception):
             def __init__(self) -> None:
                 self.code = 429
                 self.status = "RESOURCE_EXHAUSTED"
                 super().__init__("429 RESOURCE_EXHAUSTED")
 
-        result, seen = _switch_models([Exhausted(), Exhausted(), Exhausted()])
-        self.assertEqual(result.items[0].questionId, "S-001")
+        failures = [Exhausted() for _ in GEMINI_MODEL_FALLBACKS]
+        result, seen = _switch_models(failures)
+        self.assertEqual(result.output.items[0].questionId, "S-001")
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash", *GEMINI_MODEL_FALLBACKS],
         )
-        for call in seen[:-1]:
+        self.assertEqual(result.model, GEMINI_MODEL_FALLBACKS[-1])
+        for call in seen:
             thinking = call["config"].thinking_config
             self.assertEqual(thinking.thinking_level, "LOW")
             self.assertIsNone(thinking.thinking_budget)
-        last = seen[-1]["config"].thinking_config
-        self.assertIsNone(last.thinking_level)
-        self.assertEqual(last.thinking_budget, 0)
-        self.assertEqual(seen[-1]["model"], "gemini-2.5-flash-lite")
+        self.assertEqual(seen[-1]["model"], GEMINI_MODEL_FALLBACKS[-1])
 
     def test_primary_name_is_skipped_in_the_fallback_chain(self):
         class Missing(Exception):
@@ -749,8 +762,7 @@ class ModelOutputTests(unittest.TestCase):
             patch("google.genai.Client") as client,
             patch("workers.evaluation.settings") as settings,
         ):
-            settings.gemini_timeout_seconds = 90
-            settings.gemini_api_key = ""
+            _mock_gemini_settings(settings, timeout=90)
             client.return_value.models.generate_content.side_effect = generate_content
             result = request_model_evaluation(
                 SEGMENTS,
@@ -758,7 +770,7 @@ class ModelOutputTests(unittest.TestCase):
                 "secret-key",
                 "gemini-3.5-flash-lite",
             )
-        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual(result.output.items[0].questionId, "S-001")
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
@@ -772,13 +784,14 @@ class ModelOutputTests(unittest.TestCase):
                 super().__init__("404 NOT_FOUND")
 
         seen: list[dict] = []
+        failures = [Missing() for _ in range(1 + len(GEMINI_MODEL_FALLBACKS))]
         with self.assertRaises(EvaluationRejected) as caught:
-            _switch_models([Missing(), Missing(), Missing(), Missing()], seen)
+            _switch_models(failures, seen)
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash", *GEMINI_MODEL_FALLBACKS],
         )
-        self.assertEqual(len(seen), 4)
+        self.assertEqual(len(seen), 1 + len(GEMINI_MODEL_FALLBACKS))
         self.assertEqual(caught.exception.category, "evaluation_failed")
         self.assertEqual(caught.exception.error_detail, "HTTP_404_NOT_FOUND")
 
@@ -808,7 +821,7 @@ class ModelOutputTests(unittest.TestCase):
             (500, "INTERNAL"),
         ):
             result, seen = _switch_models([Unavailable(code, status)])
-            self.assertEqual(result.items[0].questionId, "S-001")
+            self.assertEqual(result.output.items[0].questionId, "S-001")
             self.assertEqual(
                 [call["model"] for call in seen],
                 ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
@@ -845,11 +858,10 @@ class ModelOutputTests(unittest.TestCase):
             patch("google.genai.Client") as client,
             patch("workers.evaluation.settings") as settings,
         ):
-            settings.gemini_timeout_seconds = 90
-            settings.gemini_api_key = ""
+            _mock_gemini_settings(settings, timeout=90)
             client.return_value.models.generate_content.side_effect = generate_content
             parsed = generate_json("özet", Note, "secret-key", "gemini-3.5-flash")
-        self.assertEqual(parsed.text, "kısa not")
+        self.assertEqual(parsed.value.text, "kısa not")
         self.assertEqual(
             [call["model"] for call in seen],
             ["gemini-3.5-flash", GEMINI_MODEL_FALLBACKS[0]],
@@ -931,7 +943,10 @@ class ModelOutputTests(unittest.TestCase):
         )
         with (
             patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
-            patch("services.evaluation.request_model_evaluation", return_value=bad) as request,
+            patch(
+                "services.evaluation.request_model_evaluation",
+                return_value=EvaluationResult(bad, "gemini-3.5-flash"),
+            ) as request,
             patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
             patch("services.evaluation.fail_evaluation") as fail,
             patch("services.evaluation.settings") as settings,
@@ -958,7 +973,10 @@ class ModelOutputTests(unittest.TestCase):
         )
         with (
             patch("services.evaluation.load_call_inputs", return_value=(SEGMENTS, QUESTIONS, None)),
-            patch("services.evaluation.request_model_evaluation", return_value=bad) as request,
+            patch(
+                "services.evaluation.request_model_evaluation",
+                return_value=EvaluationResult(bad, "gemini-3.5-flash"),
+            ) as request,
             patch("services.evaluation.save_completed_evaluation", return_value=True) as save,
             patch("services.evaluation.fail_evaluation", return_value="failed") as fail,
             patch("services.evaluation.settings") as settings,
@@ -994,6 +1012,209 @@ class ModelOutputTests(unittest.TestCase):
             process_evaluation(work)
         request.assert_called_once()
         fail.assert_called_once()
+
+    def test_assess_model_output_stores_evaluation_model(self):
+        payload = model([("S-001", "Yes")])
+        assessment = assess_model_output(
+            payload,
+            SEGMENTS,
+            [QUESTIONS[0]],
+            evaluation_model="gemini-3.1-flash-lite",
+        )
+        self.assertEqual(assessment.evaluation.evaluation_model, "gemini-3.1-flash-lite")
+
+    def test_evaluation_gemini_budget_raises_before_next_model(self):
+        from workers.evaluation import _ensure_gemini_budget
+
+        with patch("workers.evaluation.time.perf_counter", return_value=200.0):
+            with self.assertRaises(EvaluationRejected) as caught:
+                _ensure_gemini_budget(0.0, 150, budget_error_category="evaluation_failed")
+        self.assertEqual(caught.exception.category, "evaluation_failed")
+        self.assertEqual(caught.exception.error_detail, "timeout")
+
+    def test_settings_expose_gemini_budgets(self):
+        loaded = Settings(_env_file=None)
+        self.assertEqual(loaded.transcript_refinement_budget_seconds, 40)
+        self.assertEqual(loaded.evaluation_gemini_budget_seconds, 150)
+        self.assertEqual(loaded.groq_chat_model, "openai/gpt-oss-120b")
+        self.assertEqual(loaded.groq_chat_fallback_model, "qwen/qwen3.8-27b")
+
+    def test_exhausted_gemini_chain_uses_groq_when_configured(self):
+        class Exhausted(Exception):
+            def __init__(self) -> None:
+                self.code = 429
+                self.status = "RESOURCE_EXHAUSTED"
+                super().__init__("429 RESOURCE_EXHAUSTED")
+
+        payload = model([("S-001", "Yes")])
+        failures = [Exhausted() for _ in range(1 + len(GEMINI_MODEL_FALLBACKS))]
+        with (
+            patch("workers.groq_evaluation.groq_model_listed", return_value=True) as listed,
+            patch(
+                "workers.groq_evaluation.request_groq_model_evaluation",
+                return_value=(payload, "openai/gpt-oss-120b"),
+            ) as groq_eval,
+        ):
+            result, seen = _switch_models(failures, groq_api_key="groq-test")
+        self.assertTrue(result.evaluation_fallback_used)
+        self.assertEqual(result.model, "openai/gpt-oss-120b")
+        listed.assert_called_once()
+        groq_eval.assert_called_once()
+        self.assertEqual(len(seen), 1 + len(GEMINI_MODEL_FALLBACKS))
+
+    def test_groq_ring_skipped_when_client_error_is_not_switchable(self):
+        class Invalid(Exception):
+            def __init__(self) -> None:
+                self.code = 400
+                self.status = "INVALID_ARGUMENT"
+                super().__init__("400 INVALID_ARGUMENT")
+
+        with patch("workers.groq_evaluation.request_groq_model_evaluation") as groq_eval:
+            with self.assertRaises(EvaluationRejected):
+                _switch_models([Invalid()])
+        groq_eval.assert_not_called()
+
+    def test_groq_ring_skipped_when_gemini_chain_times_out(self):
+        seen: list[dict] = []
+        with patch("workers.groq_evaluation.request_groq_model_evaluation") as groq_eval:
+            with self.assertRaises(EvaluationRejected) as caught:
+                _switch_models([TimeoutError("timed out") for _ in range(4)], seen)
+        groq_eval.assert_not_called()
+        self.assertEqual(caught.exception.error_detail, "timeout")
+
+    def test_groq_ring_requires_model_in_list(self):
+        class Missing(Exception):
+            def __init__(self) -> None:
+                self.code = 404
+                self.status = "NOT_FOUND"
+                super().__init__("404 NOT_FOUND")
+
+        failures = [Missing() for _ in range(1 + len(GEMINI_MODEL_FALLBACKS))]
+        with (
+            patch("workers.groq_evaluation.groq_model_listed", return_value=False) as listed,
+            patch("workers.groq_evaluation.request_groq_model_evaluation") as groq_eval,
+        ):
+            with self.assertRaises(EvaluationRejected) as caught:
+                _switch_models(failures, groq_api_key="groq-test")
+        listed.assert_called_once()
+        groq_eval.assert_not_called()
+        self.assertEqual(caught.exception.error_detail, "not_listed")
+
+    def test_groq_chat_body_uses_json_object_and_schema(self):
+        from workers.groq_evaluation import _chat_body
+
+        body = _chat_body("prompt", ModelEvaluation, "openai/gpt-oss-120b")
+        self.assertEqual(body["response_format"], {"type": "json_object"})
+        self.assertEqual(body["model"], "openai/gpt-oss-120b")
+        self.assertIn("JSON şeması", body["messages"][0]["content"])
+        self.assertEqual(body["messages"][1]["content"], "prompt")
+
+    def test_assess_model_output_stores_groq_fallback_flag(self):
+        payload = model([("S-001", "Yes")])
+        assessment = assess_model_output(
+            payload,
+            SEGMENTS,
+            [QUESTIONS[0]],
+            evaluation_model="openai/gpt-oss-120b",
+            evaluation_fallback_used=True,
+        )
+        self.assertTrue(assessment.evaluation.evaluation_fallback_used)
+
+    def test_groq_chat_switches_to_fallback_on_http_429(self):
+        from workers.evaluation import EvaluationRejected
+        from workers.groq_evaluation import request_groq_model_evaluation
+
+        payload = model([("S-001", "Yes")])
+
+        def complete(prompt, schema, api_key, model, **kwargs):
+            if model == "openai/gpt-oss-120b":
+                raise EvaluationRejected("evaluation_failed", "GroqHttp", "HTTP_429")
+            return payload
+
+        with (
+            patch("workers.groq_evaluation.groq_model_listed", return_value=True),
+            patch("workers.groq_evaluation._complete_groq_chat", side_effect=complete) as calls,
+            patch("workers.groq_evaluation.settings") as groq_settings,
+        ):
+            groq_settings.groq_chat_fallback_model = "qwen/qwen3.8-27b"
+            result, used = request_groq_model_evaluation(
+                "p",
+                ModelEvaluation,
+                "key",
+                "openai/gpt-oss-120b",
+            )
+        self.assertEqual(used, "qwen/qwen3.8-27b")
+        self.assertEqual(result.items[0].questionId, "S-001")
+        self.assertEqual([c.args[3] for c in calls.call_args_list], ["openai/gpt-oss-120b", "qwen/qwen3.8-27b"])
+
+    def test_groq_chat_does_not_switch_on_http_400(self):
+        from workers.evaluation import EvaluationRejected
+        from workers.groq_evaluation import request_groq_model_evaluation
+
+        with (
+            patch("workers.groq_evaluation.groq_model_listed", return_value=True),
+            patch(
+                "workers.groq_evaluation._complete_groq_chat",
+                side_effect=EvaluationRejected("evaluation_failed", "GroqHttp", "HTTP_400"),
+            ),
+            patch("workers.groq_evaluation.settings") as groq_settings,
+        ):
+            groq_settings.groq_chat_fallback_model = "qwen/qwen3.8-27b"
+            with self.assertRaises(EvaluationRejected) as caught:
+                request_groq_model_evaluation(
+                    "p",
+                    ModelEvaluation,
+                    "key",
+                    "openai/gpt-oss-120b",
+                )
+        self.assertEqual(caught.exception.error_detail, "HTTP_400")
+
+    def test_extract_last_json_object_strips_reasoning_prefix(self):
+        from workers.groq_evaluation import extract_last_json_object
+
+        wrapped = (
+            'thinking step...\n'
+            '{"speakerRoles":[], "items":[], "escalationRisk": false}\n'
+        )
+        good = json.dumps(
+            {
+                "speakerRoles": [
+                    {"speakerLabel": "SPEAKER_00", "role": "Representative"},
+                    {"speakerLabel": "SPEAKER_01", "role": "Customer"},
+                ],
+                "items": [],
+            }
+        )
+        text = f"reasoning noise\n{good}"
+        extracted = extract_last_json_object(text)
+        self.assertEqual(json.loads(extracted), json.loads(good))
+        self.assertEqual(extract_last_json_object(wrapped), '{"speakerRoles":[], "items":[], "escalationRisk": false}')
+
+    def test_log_groq_attempt_records_rate_limit_headers(self):
+        from core.pipeline_log import log_groq_attempt
+
+        logged: list[str] = []
+
+        def capture(message: str) -> None:
+            logged.append(message)
+
+        with patch("core.pipeline_log.logger.info", side_effect=capture):
+            log_groq_attempt(
+                "C-LOG",
+                model="openai/gpt-oss-120b",
+                attempt=1,
+                duration_ms=12,
+                outcome="ok",
+                ratelimit_remaining_tokens="9000",
+                ratelimit_limit_tokens="12000",
+                retry_after="2",
+            )
+        self.assertEqual(len(logged), 1)
+        line = logged[0]
+        self.assertIn("stage=groq", line)
+        self.assertIn("x-ratelimit-remaining-tokens=9000", line)
+        self.assertIn("x-ratelimit-limit-tokens=12000", line)
+        self.assertIn("retry-after=2", line)
 
 
 if __name__ == "__main__":

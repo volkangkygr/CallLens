@@ -87,7 +87,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
     for corrective in (False, True):
         try:
             if corrective:
-                model_output = request_model_evaluation(
+                eval_result = request_model_evaluation(
                     segments,
                     questions,
                     api_key,
@@ -97,7 +97,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
                     call_id=work.call_id,
                 )
             else:
-                model_output = request_model_evaluation(
+                eval_result = request_model_evaluation(
                     segments,
                     questions,
                     api_key,
@@ -106,10 +106,12 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
                     call_id=work.call_id,
                 )
             assessment = assess_model_output(
-                model_output,
+                eval_result.output,
                 segments,
                 questions,
                 locked_roles,
+                evaluation_model=eval_result.model,
+                evaluation_fallback_used=eval_result.evaluation_fallback_used,
             )
             rejected = None
             break

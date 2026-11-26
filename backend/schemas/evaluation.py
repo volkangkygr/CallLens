@@ -67,3 +67,5 @@ class PreparedEvaluation(NamedTuple):
     sentiment: str | None = None
     escalation_risk: bool = False
     knockout_failed: bool = False
+    evaluation_model: str = ""
+    evaluation_fallback_used: bool = False

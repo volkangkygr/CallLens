@@ -4,14 +4,14 @@ import logging
 import threading
 from uuid import uuid4
 
+from core.config import settings
 from repositories.tasks import claim_speech_task, touch_task
 from services.processing import process_claimed
-from workers.wake import IDLE_SECONDS, clear_worker_wake, consume_worker_wake, worker_wake_event
+from workers.wake import clear_worker_wake, consume_worker_wake, worker_idle_seconds, worker_wake_event
 
 logger = logging.getLogger(__name__)
 
 _HEARTBEAT_SECONDS = 30
-_CLAIM_BACKOFF_SECONDS = 15
 
 
 async def run_worker(stop: asyncio.Event) -> None:
@@ -24,13 +24,13 @@ async def run_worker(stop: asyncio.Event) -> None:
             if not claim_failed:
                 logger.error("stage=claim errorCategory=task_claim_failed")
                 claim_failed = True
-            await _wait(stop, _CLAIM_BACKOFF_SECONDS)
+            await _wait(stop, settings.worker_claim_backoff_seconds)
             continue
         claim_failed = False
         if work is None:
             if consume_worker_wake():
                 continue
-            await _wait(stop, IDLE_SECONDS)
+            await _wait(stop, worker_idle_seconds())
             continue
         clear_worker_wake()
         await _run_speech(stop, work)

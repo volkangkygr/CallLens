@@ -8,6 +8,7 @@ import AnimatedNumber from "../components/AnimatedNumber";
 import CsatMeter from "../components/CsatMeter";
 import DotRow from "../components/DotRow";
 import ScoreMeter from "../components/ScoreMeter";
+import PageHeader from "../components/PageHeader";
 import Skeleton from "../components/Skeleton";
 import {
   REPORT_EMPTY,
@@ -279,9 +280,12 @@ export default function PerformancePage() {
 
   return (
     <section>
-      <h1>Performans</h1>
-      <p className="mt-1 text-sm text-muted">Kesinleşti durumundaki çağrıların ortalaması. CSAT puana girmez.</p>
-      <div className="glass mt-4 flex flex-wrap items-center gap-2 rounded-3xl px-3 py-3">
+      <PageHeader
+        eyebrow="İnceleme"
+        title="Performans"
+        description="Kesinleşti durumundaki çağrıların ortalaması. CSAT puana girmez."
+      />
+      <div className="filter-surface mt-2 flex flex-wrap items-center gap-2">
         <label className="flex h-10 items-center gap-2 rounded-xl border border-line bg-canvas px-3 text-xs text-muted" htmlFor="performance-from">
           Başlangıç
           <input
@@ -383,7 +387,7 @@ export default function PerformancePage() {
       {!loading && report ? (
         <div className="mt-6 flex flex-col gap-6">
           <section className="stagger grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)]">
-            <article className="glass glass-card rounded-3xl p-5">
+            <article className="panel glass-card p-5">
               <div className="flex items-start justify-between gap-3">
                 <p className="text-xs text-muted">Şirket ortalaması</p>
                 <button type="button" className="btn-ghost h-10" onClick={copySummary}>
@@ -403,7 +407,7 @@ export default function PerformancePage() {
               ) : null}
               <p className="mt-2 text-xs text-muted">{report.companyEligibleCallCount} kesin değerlendirme</p>
             </article>
-            <article className="glass glass-card flex flex-col justify-between rounded-3xl p-5">
+            <article className="panel glass-card flex flex-col justify-between p-5">
               <p className="text-xs text-muted">Ortalama CSAT</p>
               <div className="mt-3">
                 <CsatMeter

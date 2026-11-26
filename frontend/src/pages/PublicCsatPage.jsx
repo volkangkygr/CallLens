@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { Star } from "lucide-react";
 import { formatCallDate } from "../present";
+import { CallLensLogo } from "../components/CallLensLogo";
 
 const STARS = [
   [1, "Çok kötü"],
@@ -73,9 +74,9 @@ export default function PublicCsatPage() {
   }
 
   return (
-    <main className="grid min-h-screen place-items-center px-4 py-8">
-      <section className="glass glass-card w-full max-w-md rounded-3xl p-6">
-        {done ? null : <p className="text-sm font-medium text-ink">CallLens</p>}
+    <main className="grid min-h-screen place-items-center bg-canvas px-4 py-8">
+      <section className="w-full max-w-md rounded-2xl border border-line bg-[var(--glass-bg-strong)] p-6 shadow-[var(--glass-shadow)]">
+        {done ? null : <CallLensLogo variant="full" theme="light" size={30} className="mb-1" />}
         {loading ? <p className="mt-4 text-muted">Yükleniyor</p> : null}
         {!loading && !ready ? (
           <p className="mt-4 text-sm text-danger" role="alert">

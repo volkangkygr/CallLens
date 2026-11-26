@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { ChevronRight, MoreHorizontal, SlidersHorizontal } from "lucide-react";
 import { apiRequest } from "../api";
 import { publishCatalog } from "../catalog";
@@ -7,6 +7,7 @@ import { EMPTY_FILTERS, filterCalls, prioritizeCalls, representativeOptions, sor
 import { callsToCsv, downloadCsv } from "../csvExport";
 import CsatMeter from "../components/CsatMeter";
 import EmptyState from "../components/EmptyState";
+import PageHeader from "../components/PageHeader";
 import ScoreMeter from "../components/ScoreMeter";
 import { AttentionCell, ManualDot } from "../components/Signals";
 import Skeleton from "../components/Skeleton";
@@ -326,12 +327,21 @@ export default function CallsPage() {
 
   return (
     <section>
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1>Çağrılar</h1>
-          <p className="mt-1 text-sm text-muted">{summaryLine}</p>
-        </div>
-      </div>
+      <PageHeader
+        eyebrow="İnceleme"
+        title="Çağrılar"
+        description={summaryLine}
+        actions={
+          <button
+            type="button"
+            className="btn-primary h-10"
+            onClick={reviewInOrder}
+            disabled={priorityQueue.length === 0}
+          >
+            Sırayla incele ({priorityQueue.length})
+          </button>
+        }
+      />
 
       {pageError ? (
         <p className="mt-4 text-sm text-danger" role="alert">
@@ -341,10 +351,20 @@ export default function CallsPage() {
 
       {loading ? <Skeleton /> : null}
 
-      {!loading && !pageError && calls.length === 0 ? <EmptyState variant="calls" title="Henüz çağrı yok." /> : null}
+      {!loading && !pageError && calls.length === 0 ? (
+        <EmptyState
+          variant="calls"
+          title="Henüz çağrı yok."
+          action={
+            <Link to="/calls/upload" className="btn-primary">
+              Çağrı Yükle
+            </Link>
+          }
+        />
+      ) : null}
 
       {!loading && calls.length > 0 ? (
-        <div className="mt-4 flex items-stretch gap-2">
+        <div className="mt-2 flex items-stretch gap-2">
           <div className="grid flex-1 grid-cols-2 gap-2 lg:grid-cols-4">
             {summaryCards.map(([status, label, value, hint]) => {
               const active = filters.status === status;
@@ -356,9 +376,7 @@ export default function CallsPage() {
                   title={hint || undefined}
                   aria-pressed={active}
                   onClick={() => updateFilter("status", status)}
-                  className={`glass rounded-xl border px-3 py-2 text-left ${
-                    alert ? "border-danger" : "border-transparent"
-                  } ${active ? "bg-raised" : ""}`}
+                  className={`metric-card ${active ? "is-active" : ""} ${alert ? "border-danger" : ""}`}
                 >
                   <p className={`text-xs ${alert ? "text-danger" : "text-muted"}`}>{label}</p>
                   <p className={`text-xl font-semibold tabular-nums ${alert ? "text-danger" : "text-ink"}`}>{value}</p>
@@ -367,14 +385,6 @@ export default function CallsPage() {
             })}
           </div>
           <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="btn-primary h-10 shrink-0"
-              onClick={reviewInOrder}
-              disabled={priorityQueue.length === 0}
-            >
-              Sırayla incele ({priorityQueue.length})
-            </button>
             <div className="relative">
               <button
                 type="button"
@@ -382,7 +392,7 @@ export default function CallsPage() {
                 aria-haspopup="menu"
                 aria-label="Diğer işlemler"
                 onClick={() => setMenuOpen((open) => !open)}
-                className="grid size-10 place-items-center rounded-full border border-line text-ink"
+                className="icon-btn size-10"
               >
                 <MoreHorizontal size={16} aria-hidden="true" />
               </button>
@@ -420,7 +430,7 @@ export default function CallsPage() {
       ) : null}
 
       {!loading && calls.length > 0 ? (
-        <div className="glass mt-4 flex flex-col gap-3 rounded-3xl px-3 py-3">
+        <div className="filter-surface mt-4 flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <label className="sr-only" htmlFor="call-query">
               Ara
@@ -456,7 +466,7 @@ export default function CallsPage() {
               aria-expanded={advanced}
               aria-label="Süz"
               onClick={() => setAdvanced((open) => !open)}
-              className="grid size-10 shrink-0 place-items-center rounded-full border border-line text-ink"
+              className="icon-btn size-10 shrink-0"
             >
               <SlidersHorizontal size={16} aria-hidden="true" />
             </button>
