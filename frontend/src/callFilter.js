@@ -184,10 +184,14 @@ export function summarizeCalls(calls) {
   const list = (Array.isArray(calls) ? calls : []).filter((call) => call?.processingStatus !== "Deleting");
   let finalCount = 0;
   let knockoutCount = 0;
+  let escalationCount = 0;
   let reviewCount = 0;
   for (const call of list) {
     if (call.knockoutFailed === true) {
       knockoutCount += 1;
+    }
+    if (call.escalationRisk === true) {
+      escalationCount += 1;
     }
     if (call.processingStatus === "Completed" && call.evaluationStatus === "Final") {
       finalCount += 1;
@@ -204,6 +208,7 @@ export function summarizeCalls(calls) {
     total: list.length,
     finalCount,
     knockoutCount,
+    escalationCount,
     reviewCount,
   };
 }

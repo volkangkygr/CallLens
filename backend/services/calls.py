@@ -5,6 +5,7 @@ from typing import NamedTuple
 from uuid import uuid4
 
 from core.config import AUDIO_DIR
+from core.pipeline_log import log_call_upload
 from repositories.calls import (
     RepresentativeNotAssignable,
     allocate_call_id,
@@ -34,6 +35,7 @@ from workers.wake import request_worker_wake
 
 MSG_DATE = "Çağrı tarihi gerekli."
 MSG_DATE_INVALID = "Geçerli bir çağrı tarihi girin."
+MSG_DATE_FUTURE = "Çağrı tarihi bugünden sonra olamaz."
 MSG_REPRESENTATIVE = "Aktif bir temsilci seçin."
 MSG_NAME = "Aktif bir temsilci seçin."
 MSG_NO_QUESTIONS = "Yükleme için şirkette en az bir değerlendirme sorusu olmalıdır."
@@ -158,7 +160,7 @@ def prepare_upload(parsed: ParsedUpload) -> PreparedUpload:
     )
 
 
-def store_upload(prepared: PreparedUpload, temp_path: Path) -> CallResponse:
+def store_upload(prepared: PreparedUpload, temp_path: Path, *, batch: bool = False) -> CallResponse:
     inspect_audio(temp_path, prepared.extension)
     call_id = allocate_call_id(prepared.company_id)
     final_path = absolute_audio_path(prepared.company_id, call_id, prepared.extension)
@@ -185,6 +187,7 @@ def store_upload(prepared: PreparedUpload, temp_path: Path) -> CallResponse:
     except Exception:
         final_path.unlink(missing_ok=True)
         raise
+    log_call_upload(call_id, batch=batch)
     request_worker_wake()
     return CallResponse.model_validate(saved)
 
@@ -250,6 +253,8 @@ def _parse_call_date(value: str) -> str:
         parsed = date.fromisoformat(cleaned)
     except ValueError:
         raise UploadRejected(MSG_DATE_INVALID) from None
+    if parsed > date.today():
+        raise UploadRejected(MSG_DATE_FUTURE)
     return parsed.isoformat()
 
 

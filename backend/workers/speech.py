@@ -1,5 +1,6 @@
 import ctypes
 import ctypes.util
+from concurrent.futures import Future, ThreadPoolExecutor
 import gc
 import json
 import logging
@@ -17,6 +18,7 @@ import urllib.error
 import urllib.request
 from difflib import SequenceMatcher
 from pathlib import Path
+from typing import NamedTuple
 
 from core.config import (
     AUDIO_FILTER,
@@ -83,6 +85,50 @@ class SpeechFailed(Exception):
     def __init__(self, category: str) -> None:
         self.category = category
         super().__init__(category)
+
+
+class _GroqPrefetch(NamedTuple):
+    status: str
+    elapsed_s: float
+    segments: list[dict]
+    groq_429: int
+    category: str | None
+
+
+def _groq_full_file_timed(upload: Path, call_id: str) -> _GroqPrefetch:
+    started = time.perf_counter()
+    try:
+        segments, groq_429 = _transcribe_full_groq(upload, call_id=call_id)
+        return _GroqPrefetch(
+            "ok",
+            time.perf_counter() - started,
+            segments,
+            groq_429,
+            None,
+        )
+    except SpeechFailed as error:
+        return _GroqPrefetch(
+            "failed",
+            time.perf_counter() - started,
+            [],
+            0,
+            error.category,
+        )
+
+
+def _drain_parallel_groq(
+    groq_future: Future[_GroqPrefetch] | None,
+    groq_executor: ThreadPoolExecutor | None,
+) -> None:
+    if groq_future is None:
+        return
+    try:
+        groq_future.result()
+    except Exception:
+        pass
+    finally:
+        if groq_executor is not None:
+            groq_executor.shutdown(wait=True)
 
 
 def exactly_two_speakers(segments: list[dict]) -> bool:
@@ -281,6 +327,16 @@ def build_transcript(
             raise
         except Exception:
             raise SpeechFailed("speech_processing") from None
+        use_single_pass = not settings.speech_legacy_clip_mode
+        parallel_provider = _resolve_asr_provider() if use_single_pass else "mlx"
+        groq_executor: ThreadPoolExecutor | None = None
+        groq_future: Future[_GroqPrefetch] | None = None
+        if use_single_pass and parallel_provider != "mlx":
+            if normalized is None:
+                raise SpeechFailed("speech_processing")
+            upload, groq_upload = _select_groq_media(path, normalized)
+            groq_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="groq-asr")
+            groq_future = groq_executor.submit(_groq_full_file_timed, upload, call_id)
         diarize_started = time.perf_counter()
         try:
             log_stage(call_id, "diarization", event="start")
@@ -303,6 +359,7 @@ def build_transcript(
                 duration_ms=_duration_ms(diarize_started),
                 error_category=error.category,
             )
+            _drain_parallel_groq(groq_future, groq_executor)
             raise
         except Exception:
             log_stage(
@@ -312,7 +369,15 @@ def build_transcript(
                 duration_ms=_duration_ms(diarize_started),
                 error_category="speech_processing",
             )
+            _drain_parallel_groq(groq_future, groq_executor)
             raise SpeechFailed("speech_processing") from None
+        groq_prefetch: _GroqPrefetch | None = None
+        if groq_future is not None:
+            try:
+                groq_prefetch = groq_future.result()
+            finally:
+                if groq_executor is not None:
+                    groq_executor.shutdown(wait=True)
         prompt = whisper_prompt(company_name, rubric_texts)
         if settings.speech_legacy_clip_mode:
             smooth_started = time.perf_counter()
@@ -334,7 +399,7 @@ def build_transcript(
             speech_obs["asr_mode"] = "legacy_clips"
         else:
             speech_obs["asr_mode"] = "single_pass"
-            provider = _resolve_asr_provider()
+            provider = parallel_provider
             speech_obs["asr_provider"] = provider
             duration = len(samples) / AUDIO_SAMPLE_RATE
             asr_segments: list[dict] = []
@@ -344,20 +409,17 @@ def build_transcript(
             use_mlx_clips = provider == "mlx"
             try:
                 if provider != "mlx":
-                    if normalized is None:
+                    if groq_prefetch is None:
                         raise SpeechFailed("speech_processing")
-                    upload, groq_upload = _select_groq_media(path, normalized)
+                    metrics["groq_transcribe_s"] = groq_prefetch.elapsed_s
                     try:
-                        groq_started = time.perf_counter()
-                        asr_segments, groq_429 = _transcribe_full_groq(
-                            upload,
-                            call_id=call_id,
-                        )
-                        metrics["groq_transcribe_s"] = time.perf_counter() - groq_started
+                        if groq_prefetch.status != "ok":
+                            raise SpeechFailed(groq_prefetch.category or "speech_processing")
+                        asr_segments = groq_prefetch.segments
+                        groq_429 = groq_prefetch.groq_429
                         speech_obs["groq_429"] = groq_429
                         groq_segment_count = len(asr_segments)
                     except SpeechFailed:
-                        metrics["groq_transcribe_s"] = time.perf_counter() - groq_started
                         if provider == "groq":
                             raise
                         logger.warning(

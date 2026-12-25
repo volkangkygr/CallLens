@@ -1,25 +1,28 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
-import { RefreshCw } from "lucide-react";
+import { ChevronDown, RefreshCw } from "lucide-react";
 import { apiRequest } from "../api";
 import { publishCatalog, readCatalog, subscribeCatalog } from "../catalog";
 import { downloadCsv, performanceToCsv } from "../csvExport";
 import AnimatedNumber from "../components/AnimatedNumber";
 import CsatMeter from "../components/CsatMeter";
-import DotRow from "../components/DotRow";
+import RepresentativePerformanceChart, {
+  RepresentativeCallScores,
+} from "../components/RepresentativePerformanceChart";
 import ScoreMeter from "../components/ScoreMeter";
+import InfoTip from "../components/InfoTip";
 import PageHeader from "../components/PageHeader";
+import PanelHeading from "../components/PanelHeading";
 import Skeleton from "../components/Skeleton";
 import {
   REPORT_EMPTY,
+  clampIsoDayToToday,
   criterionHeadline,
   criterionMarked,
   formatDeviation,
   formatPercent,
   formatScore,
-  formatSeconds,
-  formatSummaryClipboard,
-  knockoutCount,
+  formatMinutesSeconds,
   placeUnscoredLast,
   rollingRange,
   rubricBarPercent,
@@ -27,6 +30,7 @@ import {
   shareOfCount,
   sortCriteria,
   targetGapSentence,
+  todayIsoDay,
 } from "../present";
 
 const POLL_MS = 15000;
@@ -47,7 +51,6 @@ export default function PerformancePage() {
   const [coachingBusy, setCoachingBusy] = useState(false);
   const [questions, setQuestions] = useState([]);
   const [catalogCalls, setCatalogCalls] = useState(() => readCatalog().calls);
-  const [copyNotice, setCopyNotice] = useState("");
   const refreshRef = useRef(() => {});
 
   function setRepresentativeId(value) {
@@ -178,9 +181,18 @@ export default function PerformancePage() {
       }, POLL_MS);
     }
 
+    function loadWithCriteria(options) {
+      return load(false, options).then(() => {
+        if (active) {
+          return load(true, options);
+        }
+        return undefined;
+      });
+    }
+
     function onVisibility() {
       if (document.visibilityState === "visible") {
-        load(true);
+        loadWithCriteria({ notifyError: true });
         startPolling();
         return;
       }
@@ -189,14 +201,18 @@ export default function PerformancePage() {
 
     refreshRef.current = () => {
       setRefreshing(true);
-      Promise.resolve(load(true, { notifyError: true })).finally(() => {
+      loadWithCriteria({ notifyError: true }).finally(() => {
         if (active) {
           setRefreshing(false);
         }
       });
     };
 
-    load(true, { showLoading: true });
+    load(false, { showLoading: true }).then(() => {
+      if (active) {
+        load(true);
+      }
+    });
     startPolling();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
@@ -229,26 +245,6 @@ export default function PerformancePage() {
     () => placeUnscoredLast(report?.representatives ?? []),
     [report],
   );
-  const violations = knockoutCount(catalogCalls, {
-    representativeId,
-    dateFrom,
-    dateTo,
-  });
-
-  async function copySummary() {
-    const text = formatSummaryClipboard(
-      { ...report, criteria },
-      { knockoutCount: violations },
-    );
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyNotice("Panoya kopyalandı");
-    } catch {
-      setCopyNotice("Kopyalanamadı");
-    }
-    window.setTimeout(() => setCopyNotice(""), 2000);
-  }
-
   async function requestCoaching(repId) {
     setCoachingBusy(true);
     setCoachingError("");
@@ -292,7 +288,8 @@ export default function PerformancePage() {
             id="performance-from"
             type="date"
             value={dateFrom}
-            onChange={(event) => setDateFrom(event.target.value)}
+            max={todayIsoDay()}
+            onChange={(event) => setDateFrom(clampIsoDayToToday(event.target.value))}
             className="bg-transparent text-sm text-ink"
           />
         </label>
@@ -302,26 +299,30 @@ export default function PerformancePage() {
             id="performance-to"
             type="date"
             value={dateTo}
-            onChange={(event) => setDateTo(event.target.value)}
+            max={todayIsoDay()}
+            onChange={(event) => setDateTo(clampIsoDayToToday(event.target.value))}
             className="bg-transparent text-sm text-ink"
           />
         </label>
         <label className="sr-only" htmlFor="representative">
           Temsilci
         </label>
-        <select
-          id="representative"
-          value={representativeId}
-          onChange={(event) => setRepresentativeId(event.target.value)}
-          className="h-10 rounded-xl border border-line bg-canvas px-3 text-sm text-ink"
-        >
-          <option value="">Tüm şirket</option>
-          {(report?.representatives ?? []).map((item) => (
-            <option key={item.representativeId} value={item.representativeId}>
-              {sameIdentity(item.name, item.representativeId) ? item.name : `${item.name} (${item.representativeId})`}
-            </option>
-          ))}
-        </select>
+        <div className="select-control">
+          <select
+            id="representative"
+            value={representativeId}
+            onChange={(event) => setRepresentativeId(event.target.value)}
+            className="field control h-10 min-w-[10.5rem] text-sm"
+          >
+            <option value="">Tüm şirket</option>
+            {(report?.representatives ?? []).map((item) => (
+              <option key={item.representativeId} value={item.representativeId}>
+                {sameIdentity(item.name, item.representativeId) ? item.name : `${item.name} (${item.representativeId})`}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="select-chevron" aria-hidden="true" />
+        </div>
         <button
           type="button"
           className={`chip h-10 px-3 text-sm ${dateFrom === week.from && dateTo === week.to ? "is-on" : ""}`}
@@ -367,7 +368,7 @@ export default function PerformancePage() {
           onClick={() => refreshRef.current()}
           disabled={refreshing}
           aria-label="Yenile"
-          className="grid size-10 place-items-center rounded-full border border-line text-ink disabled:opacity-60"
+          className="icon-btn size-10 disabled:opacity-60"
         >
           <RefreshCw size={16} aria-hidden="true" />
         </button>
@@ -386,19 +387,14 @@ export default function PerformancePage() {
 
       {!loading && report ? (
         <div className="mt-6 flex flex-col gap-6">
-          <section className="stagger grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)]">
+          <section className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)]">
             <article className="panel glass-card p-5">
-              <div className="flex items-start justify-between gap-3">
-                <p className="text-xs text-muted">Şirket ortalaması</p>
-                <button type="button" className="btn-ghost h-10" onClick={copySummary}>
-                  Özeti kopyala
-                </button>
-              </div>
-              {copyNotice ? (
-                <p className="mt-2 text-sm text-ink" role="status">
-                  {copyNotice}
-                </p>
-              ) : null}
+              <PanelHeading
+                as="p"
+                title="Şirket ortalaması"
+                titleClassName="text-xs font-medium text-muted"
+                tip="Seçili tarih aralığındaki kesin değerlendirmelerin rubrik puanı ortalaması. CSAT bu değere dahil değil."
+              />
               <div className="mt-2">
                 <ScoreMeter score={report.companyAverage} empty={REPORT_EMPTY} hero colored target={85} />
               </div>
@@ -408,13 +404,17 @@ export default function PerformancePage() {
               <p className="mt-2 text-xs text-muted">{report.companyEligibleCallCount} kesin değerlendirme</p>
             </article>
             <article className="panel glass-card flex flex-col justify-between p-5">
-              <p className="text-xs text-muted">Ortalama CSAT</p>
+              <PanelHeading
+                as="p"
+                title="Ortalama CSAT"
+                titleClassName="text-xs font-medium text-muted"
+                tip="Müşteri memnuniyet anketinin ortalaması. Rubrik kalite puanından bağımsızdır."
+              />
               <div className="mt-3">
                 <CsatMeter
                   average={report.companyCsatAverage}
                   voteCount={report.companyCsatVoteCount}
                   empty={REPORT_EMPTY}
-                  showSample
                 />
               </div>
               <p className="mt-2 text-xs text-muted">{report.companyCsatRatedCallCount ?? 0} oylu çağrı</p>
@@ -431,54 +431,117 @@ export default function PerformancePage() {
             </article>
           </section>
 
+          {report.calibrationCallCount > 0 || report.nfr10ExceededCount > 0 ? (
+            <section className="panel p-4">
+              <PanelHeading
+                title="Kalibrasyon"
+                titleClassName="text-sm font-semibold"
+                tip="AI önerisi ile değerlendirici kararının ne kadar örtüştüğünü ve puanın ne kadar değiştiğini ölçer. Kalite ortalamasına dahil edilmez."
+              />
+              <div className="mt-4 grid gap-4 sm:grid-cols-3">
+                <div>
+                  <p className="text-xs text-muted">Karar uyum oranı</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums">
+                    {report.calibrationCallCount > 0 ? formatPercent(report.decisionAgreementRate) : "Ölçüm yok"}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-xs text-muted">Değiştirilen madde sayısı</p>
+                  <p className="mt-1 text-xl font-semibold tabular-nums">
+                    {report.calibrationCallCount > 0 ? report.changedItemCount : "Ölçüm yok"}
+                  </p>
+                </div>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs text-muted">Ortalama puan sapması</p>
+                    <InfoTip label="Ortalama puan sapması">
+                      Kesin çağrılarda güncel rubrik puanı ile özgün AI puanı arasındaki farkın ortalaması. Negatif değer
+                      inceleme düzeltmeleriyle puanın genelde düştüğünü gösterir.
+                    </InfoTip>
+                  </div>
+                  <p className="mt-1 text-xl font-semibold tabular-nums">
+                    {report.calibrationCallCount > 0 ? (
+                      <>
+                        <span>{formatDeviation(report.averageScoreDeviation)} puan</span>
+                        <span className="ml-1.5 text-sm font-normal text-muted">(güncel − özgün AI)</span>
+                      </>
+                    ) : (
+                      "Ölçüm yok"
+                    )}
+                  </p>
+                </div>
+              </div>
+              {report.nfr10ExceededCount > 0 ? (
+                <p className="mt-4 text-sm text-warning">
+                  15 dakikayı aşan işlem {report.nfr10ExceededCount} / {report.measuredCallCount}
+                </p>
+              ) : null}
+            </section>
+          ) : (
+            <section className="panel p-4">
+              <PanelHeading
+                title="Kalibrasyon"
+                titleClassName="text-sm font-semibold"
+                tip="AI önerisi ile değerlendirici kararının ne kadar örtüştüğünü ve puanın ne kadar değiştiğini ölçer. Kalite ortalamasına dahil edilmez."
+              />
+              <p className="mt-3 text-sm text-muted">Ölçüm yok</p>
+            </section>
+          )}
+
           {selected ? (
             <section className="panel p-4">
-              <p className="text-xs text-muted">Seçili temsilci</p>
+              <PanelHeading
+                as="p"
+                title="Seçili temsilci"
+                titleClassName="text-xs font-medium text-muted"
+                tip="Üstteki listeden seçilen temsilcinin rubrik ve CSAT özeti."
+              />
               <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
                 <ScoreMeter score={selected.average} empty={REPORT_EMPTY} colored target={85} />
                 <CsatMeter average={selected.csatAverage} voteCount={selected.csatVoteCount} showSample />
               </div>
               <p className="mt-2 text-xs text-muted">{selected.eligibleCallCount} kesin değerlendirme</p>
-            </section>
-          ) : null}
-
-          {representativeId ? (
-            <section className="panel p-4">
-              <h2 className="text-base font-semibold">AI Koçluk Özeti</h2>
-              <p className="mt-1 text-sm text-muted">
-                Seçili temsilcinin son kesin çağrılarından kısa bir koçluk notu üretir. Kayıtlar değişmediyse önceki not gösterilir.
-              </p>
-              <button
-                type="button"
-                onClick={() => requestCoaching(representativeId)}
-                disabled={coachingBusy}
-                className="btn-primary mt-3 disabled:opacity-60"
-              >
-                {coachingBusy ? "Oluşturuluyor" : "AI Koçluk Özeti Oluştur"}
-              </button>
-              {coachingError ? (
-                <p className="mt-3 text-sm text-danger" role="alert">
-                  {coachingError}
-                </p>
-              ) : null}
-              {coaching ? (
-                <div className="mt-3">
-                  <ul className="list-disc space-y-1 pl-5 text-sm">
-                    {coaching.actions.map((action) => (
-                      <li key={action}>{action}</li>
-                    ))}
-                  </ul>
-                  <p className="mt-2 text-xs text-muted">
-                    {coaching.cached ? "Kayıtlı özet" : "Yeni özet"} · {coaching.coachingSourceCallIds.length} çağrı
-                  </p>
+              {representativeId ? (
+                <div className="mt-4 border-t border-line pt-4">
+                  <PanelHeading
+                    title="AI Koçluk Özeti"
+                    titleClassName="text-sm font-semibold"
+                    tip="Seçili temsilcinin son kesin çağrılarından kısa bir koçluk notu üretir. Kayıtlar değişmediyse önceki not gösterilir."
+                  />
+                  <button
+                    type="button"
+                    onClick={() => requestCoaching(representativeId)}
+                    disabled={coachingBusy}
+                    className="btn-primary mt-3 disabled:opacity-60"
+                  >
+                    {coachingBusy ? "Oluşturuluyor" : "AI Koçluk Özeti Oluştur"}
+                  </button>
+                  {coachingError ? (
+                    <p className="mt-3 text-sm text-danger" role="alert">
+                      {coachingError}
+                    </p>
+                  ) : null}
+                  {coaching ? (
+                    <div className="mt-3 space-y-1 text-sm">
+                      {coaching.actions.map((action) => (
+                        <p key={action}>{action}</p>
+                      ))}
+                      <p className="mt-2 text-xs text-muted">
+                        {coaching.cached ? "Kayıtlı özet" : "Yeni özet"} · {coaching.coachingSourceCallIds.length} çağrı
+                      </p>
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
             </section>
           ) : null}
 
-          <section className="panel rounded-3xl p-4">
-            <h2 className="text-base font-semibold">Ölçüt Çubukları</h2>
-            <p className="mt-1 text-xs text-muted">En zayıf ölçütler</p>
+          <section className="panel p-4">
+            <PanelHeading
+              title="Soru başına puan"
+              titleClassName="text-base font-semibold"
+              tip="Her rubrik sorusunda Evet yanıtlarının oranı (0–100). v1, v2, v3 soru metninin sürüm numarasıdır: metni düzenlediğinizde yeni sürüm açılır; eski çağrılar o anki metinle ayrı hesaplanır."
+            />
             {criteria.length === 0 ? (
               <p className="mt-3 text-sm text-muted">{REPORT_EMPTY}</p>
             ) : (
@@ -486,118 +549,44 @@ export default function PerformancePage() {
             )}
           </section>
 
-          <section className="panel p-4">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="text-base font-semibold">Temsilciler</h2>
-                <p className="mt-1 text-xs text-muted">Çubuk kalite ortalamasıdır. İşaret 85,0 hedeftir. Yıldızlar müşteri puanıdır.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => downloadCsv("performans-temsilciler.csv", performanceToCsv(report.representatives))}
-                disabled={report.representatives.length === 0}
-                className="rounded-xl border border-line px-4 py-2 text-sm disabled:opacity-60"
-              >
-                CSV indir
-              </button>
-            </div>
+          <section className="panel overflow-visible p-4">
+            <PanelHeading
+              title="Temsilciler"
+              titleClassName="text-base font-semibold"
+              tip="Satıra tıklayınca performans filtresi değişir (tekrar tıklayınca kalkar). Çubukta 85 hedefi vardır. Ok ikonu çağrı listesini açar."
+              actions={
+                <button
+                  type="button"
+                  onClick={() => downloadCsv("performans-temsilciler.csv", performanceToCsv(report.representatives))}
+                  disabled={report.representatives.length === 0}
+                  className="btn-ghost h-10 disabled:opacity-60"
+                >
+                  CSV indir
+                </button>
+              }
+            />
             {report.representatives.length === 0 ? (
               <p className="mt-3 text-sm text-muted">{REPORT_EMPTY}</p>
             ) : (
-              <div className="mt-3 overflow-x-auto">
-                <table className="min-w-full text-left text-sm">
-                  <thead className="border-b border-line text-xs text-muted">
-                    <tr>
-                      <th className="py-2 pr-4 font-medium">Temsilci</th>
-                      <th className="py-2 pr-4 font-medium">Uygun çağrı</th>
-                      <th className="py-2 pr-4 font-medium">Ortalama</th>
-                      <th className="py-2 pr-4 font-medium">Ort. CSAT</th>
-                      <th className="py-2 font-medium">Uyumsuzluk</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {representativeRows.map((item) => {
-                      const empty = typeof item.average !== "number";
-                      return (
-                        <tr
-                          key={item.representativeId}
-                          role="link"
-                          tabIndex={0}
-                          className={`cursor-pointer border-b border-line last:border-0 ${
-                            empty ? "opacity-50" : ""
-                          } ${item.representativeId === representativeId ? "bg-raised" : ""}`}
-                          onClick={() => navigate(`/calls?representativeId=${encodeURIComponent(item.representativeId)}`)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              navigate(`/calls?representativeId=${encodeURIComponent(item.representativeId)}`);
-                            }
-                          }}
-                        >
-                          <td className="py-2 pr-4">
-                            <p>{item.name}</p>
-                            {empty || sameIdentity(item.name, item.representativeId) ? null : (
-                              <span className="mt-0.5 block text-xs text-muted">{item.representativeId}</span>
-                            )}
-                          </td>
-                          <td className="py-2 pr-4 tabular-nums">{empty ? "—" : item.eligibleCallCount}</td>
-                          <td className="py-2 pr-4">
-                            {empty ? "—" : <ScoreMeter score={item.average} empty="—" inline colored target={85} />}
-                          </td>
-                          <td className="py-2 pr-4">
-                            {empty ? "—" : <CsatMeter average={item.csatAverage} voteCount={item.csatVoteCount} empty="—" />}
-                          </td>
-                          <td className="py-2 tabular-nums">
-                            {empty
-                              ? "—"
-                              : `${item.csatMismatchCount ?? 0}${
-                                  shareOfCount(item.csatMismatchCount ?? 0, item.eligibleCallCount) !== null
-                                    ? ` (${formatPercent(shareOfCount(item.csatMismatchCount ?? 0, item.eligibleCallCount))})`
-                                    : ""
-                                }`}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <RepresentativePerformanceChart
+                rows={representativeRows}
+                activeId={representativeId}
+                onSelect={(id) => setRepresentativeId(representativeId === id ? "" : id)}
+                onOpenCalls={(id) => navigate(`/calls?representativeId=${encodeURIComponent(id)}`)}
+              />
             )}
+            {representativeId && chartCalls.length > 0 ? (
+              <RepresentativeCallScores calls={chartCalls} representativeName={selected?.name} />
+            ) : null}
           </section>
 
-          <section className="panel p-4">
-            <h2 className="text-base font-semibold">Çağrı puanları</h2>
-            {report.calls.length === 0 ? (
-              <p className="mt-3 text-sm text-muted">{REPORT_EMPTY}</p>
-            ) : (
-              <DotRow calls={chartCalls} />
-            )}
-          </section>
-
-          <details className="panel p-4">
-            <summary className="cursor-pointer text-base font-semibold">Sistem & Kalibrasyon Ölçümü</summary>
-            <p className="mt-2 max-w-3xl text-sm text-muted">
-              Kesinleşti durumundaki çağrıların karar uyumu ve işlem süresi. Bu sayılar kalite puanına girmez.
-            </p>
+          <section className="panel overflow-visible p-4">
+            <PanelHeading
+              title="İşlem süresi"
+              titleClassName="text-base font-semibold"
+              tip="Yüklemeden kesin değerlendirmeye kadar geçen aktif işlem süresi (kuyruk beklemesi hariç). Kalite puanına dahil değildir; 15 dakika eşiği teknik hedeftir (NFR-10)."
+            />
             <div className="mt-4 grid gap-4 sm:grid-cols-3">
-              <div>
-                <p className="text-xs text-muted">Karar uyum oranı</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.calibrationCallCount > 0 ? formatPercent(report.decisionAgreementRate) : "Ölçüm yok"}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted">Değiştirilen madde sayısı</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.calibrationCallCount > 0 ? report.changedItemCount : "Ölçüm yok"}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted">Ortalama puan sapması</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.calibrationCallCount > 0 ? formatDeviation(report.averageScoreDeviation) : "Ölçüm yok"}
-                </p>
-              </div>
               <div>
                 <p className="text-xs text-muted">Ölçülen çağrı</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums">
@@ -607,18 +596,17 @@ export default function PerformancePage() {
               <div>
                 <p className="text-xs text-muted">Medyan aktif işlem süresi</p>
                 <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.measuredCallCount > 0 ? formatSeconds(report.medianActiveSeconds) : "Ölçüm yok"}
+                  {report.measuredCallCount > 0 ? formatMinutesSeconds(report.medianActiveSeconds) : "Ölçüm yok"}
                 </p>
               </div>
               <div>
-                <p className="text-xs text-muted">15 dakikayı aşan işlem</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
+                <p className={`text-xs ${report.nfr10ExceededCount > 0 ? "text-warning" : "text-muted"}`}>15 dakikayı aşan işlem</p>
+                <p className={`mt-1 text-xl font-semibold tabular-nums ${report.nfr10ExceededCount > 0 ? "text-warning" : ""}`}>
                   {report.measuredCallCount > 0 ? `${report.nfr10ExceededCount} / ${report.measuredCallCount}` : "Ölçüm yok"}
                 </p>
               </div>
             </div>
-            <p className="mt-3 text-xs text-muted">15 dakikayı aşan işlemler ayrıca sayılır. Süre puana girmez.</p>
-          </details>
+          </section>
         </div>
       ) : null}
     </section>
@@ -634,7 +622,7 @@ function CriterionChart({ criteria }) {
         const marked = criterion.knockout === true || criterionMarked(criterion.label);
         const headline = criterionHeadline(criterion);
         return (
-          <div key={criterion.label} className={marked ? "border-l-2 border-danger pl-2" : ""}>
+          <div key={`${criterion.questionId}-${criterion.version}`} className={marked ? "border-l-2 border-danger pl-2" : ""}>
             <div className="flex items-baseline justify-between gap-3 text-sm">
               <span>
                 <span className="font-medium">{headline}</span>
@@ -643,7 +631,7 @@ function CriterionChart({ criteria }) {
               <span className="tabular-nums text-muted">{formatScore(criterion.success, REPORT_EMPTY)}</span>
             </div>
             {percent === null ? null : (
-              <ScoreMeter score={criterion.success} delay={index * 40} barOnly colored target={85} />
+              <ScoreMeter score={criterion.success} delay={Math.min(index * 40, 480)} barOnly colored target={85} />
             )}
           </div>
         );

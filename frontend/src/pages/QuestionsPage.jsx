@@ -113,19 +113,6 @@ export default function QuestionsPage() {
         }
       />
 
-      {draft?.mode === "create" ? (
-        <QuestionForm
-          text={draftText}
-          knockout={draftKnockout}
-          onKnockoutChange={setDraftKnockout}
-          onTextChange={setDraftText}
-          onSubmit={saveDraft}
-          onCancel={cancelDraft}
-          saving={saving}
-          error={formError}
-        />
-      ) : null}
-
       {pageError ? (
         <p className="mt-4 text-sm text-danger" role="alert">
           {pageError}
@@ -138,24 +125,11 @@ export default function QuestionsPage() {
 
       <ul className="mt-4 space-y-3">
         {ordered.map((question) => {
-          const editing = draft?.mode === "edit" && draft.questionId === question.questionId;
           return (
             <li
               key={question.questionId}
               className={`panel p-4 ${question.knockout ? "border-l-2 border-l-danger" : ""}`}
             >
-              {editing ? (
-                <QuestionForm
-                  text={draftText}
-                  knockout={draftKnockout}
-                  onKnockoutChange={setDraftKnockout}
-                  onTextChange={setDraftText}
-                  onSubmit={saveDraft}
-                  onCancel={cancelDraft}
-                  saving={saving}
-                  error={formError}
-                />
-              ) : (
                 <div className="flex items-start justify-between gap-4">
                   <div>
                     <p className="text-ink">{question.text}</p>
@@ -167,61 +141,56 @@ export default function QuestionsPage() {
                   <button
                     type="button"
                     onClick={() => openEdit(question)}
-                    className="shrink-0 rounded-xl border border-line px-3 py-1.5 text-sm"
+                    className="btn-ghost h-8 shrink-0 px-3 text-xs"
                   >
                     Düzenle
                   </button>
                 </div>
-              )}
             </li>
           );
         })}
       </ul>
-    </section>
-  );
-}
 
-function QuestionForm({ text, knockout, onKnockoutChange, onTextChange, onSubmit, onCancel, saving, error }) {
-  return (
-    <form onSubmit={onSubmit} className="panel mt-4 max-w-2xl p-4">
-      <label className="block text-sm font-medium" htmlFor="question-text">
-        Soru metni
-      </label>
-      <textarea
-        id="question-text"
-        value={text}
-        onChange={(event) => onTextChange(event.target.value)}
-        rows={3}
-        className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-ink"
-      />
-      <label className="mt-3 flex items-start gap-2 text-sm" htmlFor="question-knockout">
-        <input
-          id="question-knockout"
-          type="checkbox"
-          checked={knockout}
-          onChange={(event) => onKnockoutChange(event.target.checked)}
-          className="mt-1"
-        />
-        <span>Zorunlu kriter / ihlalde kritik çağrı</span>
-      </label>
-      {error ? (
-        <p className="mt-2 text-sm text-danger" role="alert">
-          {error}
-        </p>
+      {draft ? (
+        <div className="drawer-backdrop" onMouseDown={cancelDraft}>
+          <form onSubmit={saveDraft} onMouseDown={(event) => event.stopPropagation()} className="drawer-panel">
+            <h2 className="text-base font-semibold">{draft.mode === "create" ? "Yeni soru" : "Soruyu düzenle"}</h2>
+            <label className="mt-4 block text-sm font-medium" htmlFor="question-text">
+              Soru metni
+            </label>
+            <textarea
+              id="question-text"
+              value={draftText}
+              onChange={(event) => setDraftText(event.target.value)}
+              rows={3}
+              className="field mt-1"
+            />
+            <label className="mt-3 flex items-start gap-2 text-sm" htmlFor="question-knockout">
+              <input
+                id="question-knockout"
+                type="checkbox"
+                checked={draftKnockout}
+                onChange={(event) => setDraftKnockout(event.target.checked)}
+                className="mt-1"
+              />
+              <span>Zorunlu kriter / ihlalde kritik çağrı</span>
+            </label>
+            {formError ? (
+              <p className="mt-2 text-sm text-danger" role="alert">
+                {formError}
+              </p>
+            ) : null}
+            <div className="mt-4 flex gap-2">
+              <button type="submit" disabled={saving} className="btn-primary disabled:opacity-60">
+                {saving ? "Kaydediliyor" : "Kaydet"}
+              </button>
+              <button type="button" onClick={cancelDraft} disabled={saving} className="btn-ghost disabled:opacity-60">
+                İptal
+              </button>
+            </div>
+          </form>
+        </div>
       ) : null}
-      <div className="mt-3 flex gap-2">
-        <button type="submit" disabled={saving} className="btn-primary disabled:opacity-60">
-          Kaydet
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={saving}
-          className="rounded-xl border border-line px-4 py-2 text-sm disabled:opacity-60"
-        >
-          İptal
-        </button>
-      </div>
-    </form>
+    </section>
   );
 }

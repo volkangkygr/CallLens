@@ -1,22 +1,48 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useOutletContext, useParams } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Pause, Play } from "lucide-react";
 import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
 import { activeSegment } from "../audioSync";
 import { readCatalog, subscribeCatalog } from "../catalog";
-import CsatMeter from "../components/CsatMeter";
 import ScoreGauge from "../components/ScoreGauge";
 import { ManualDot, SignalList, StatusBadge } from "../components/Signals";
 import TalkStack from "../components/TalkStack";
 import TurnRail from "../components/TurnRail";
 import AudioMiniPlayer from "../components/AudioMiniPlayer";
-import SectionNav from "../components/SectionNav";
+import Skeleton from "../components/Skeleton";
+import TranscriptSegmentText from "../components/TranscriptSegmentText";
+import InfoTip from "../components/InfoTip";
 import Waveform from "../components/Waveform";
 import { useReducedMotion } from "../motion";
-import { auditStatus, formatCallDate, formatScore, formatSeconds, formatShare, sameIdentity, speakerRoleName, uncertaintyBadgeLabel } from "../present";
+import {
+  auditStatus,
+  csatPublicOrigin,
+  formatCallDate,
+  formatScore,
+  formatSeconds,
+  formatShare,
+  sameIdentity,
+  speakerRoleName,
+  uncertaintyBadgeLabel,
+  correctionsForSegment,
+} from "../present";
 
+const TRANSCRIPT_VIEW_KEY = "calllens-transcript-view";
 const ACTIVE_TICK_MS = 250;
+const SUMMARY_POLL_MS = 3000;
+const SUMMARY_POLL_ACTIVE = new Set(["Processing", "Role Review", "Completed"]);
+
+function summaryPollActive(call) {
+  const status = call?.processingStatus;
+  if (typeof status !== "string") {
+    return false;
+  }
+  if (SUMMARY_POLL_ACTIVE.has(status)) {
+    return true;
+  }
+  return status === "Pending" && call?.processingStage === "evaluation";
+}
 
 const ANSWER_LABELS = {
   Yes: "Evet",
@@ -126,6 +152,12 @@ function answerClass(value) {
   return "border-line text-muted";
 }
 
+function agreementCount(items) {
+  const answered = items.filter((item) => item.aiAnswer === "Yes" || item.aiAnswer === "No");
+  const aligned = answered.filter((item) => !item.reviewerDecision || item.reviewerDecision === item.aiAnswer);
+  return { aligned: aligned.length, total: answered.length };
+}
+
 export default function CallDetailPage() {
   const { callId } = useParams();
   const location = useLocation();
@@ -140,9 +172,17 @@ export default function CallDetailPage() {
   const roleSync = useRef("");
   const [call, setCall] = useState(null);
   const [includeTranscript, setIncludeTranscript] = useState(false);
+  const [transcriptView, setTranscriptView] = useState(() => {
+    try {
+      return localStorage.getItem(TRANSCRIPT_VIEW_KEY) === "corrected" ? "corrected" : "original";
+    } catch {
+      return "original";
+    }
+  });
   const [loading, setLoading] = useState(true);
   const [pageError, setPageError] = useState("");
   const [audioUrl, setAudioUrl] = useState("");
+  const [audioBuffer, setAudioBuffer] = useState(null);
   const [audioError, setAudioError] = useState("");
   const [activeSegmentId, setActiveSegmentId] = useState("");
   const [playhead, setPlayhead] = useState({ time: 0, duration: 0 });
@@ -160,7 +200,6 @@ export default function CallDetailPage() {
   const [notesOpen, setNotesOpen] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [openItem, setOpenItem] = useState("");
   const [deleteDialog, setDeleteDialog] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [retrying, setRetrying] = useState(false);
@@ -207,6 +246,10 @@ export default function CallDetailPage() {
   }, [call]);
 
   useEffect(() => {
+    if (!summaryPollActive(call)) {
+      return undefined;
+    }
+
     let active = true;
 
     async function pulse() {
@@ -218,9 +261,12 @@ export default function CallDetailPage() {
       const current = callRef.current;
       const scoreChanged = current?.currentScore !== summary.currentScore;
       const statusChanged = current?.processingStatus !== summary.processingStatus;
-      const votesChanged = current?.csatCount !== summary.csatCount;
+      const csatChanged =
+        current?.csatCount !== summary.csatCount ||
+        current?.csatScore !== summary.csatScore ||
+        current?.csatMismatchFlag !== summary.csatMismatchFlag;
       const stageChanged = current?.processingStage !== summary.processingStage;
-      if (!current || scoreChanged || statusChanged || votesChanged || stageChanged) {
+      if (!current || scoreChanged || statusChanged || csatChanged || stageChanged) {
         await loadCall();
         return;
       }
@@ -232,7 +278,7 @@ export default function CallDetailPage() {
         return;
       }
       pulse().catch(() => {});
-    }, 3000);
+    }, SUMMARY_POLL_MS);
 
     function onVisibility() {
       if (document.visibilityState === "visible") {
@@ -241,26 +287,21 @@ export default function CallDetailPage() {
     }
 
     document.addEventListener("visibilitychange", onVisibility);
+    pulse().catch(() => {});
     return () => {
       active = false;
       clearInterval(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [user, callId, loadCall]);
+  }, [user, callId, loadCall, call?.processingStatus, call?.processingStage]);
 
   const csatToken = linkToken || call?.csatToken || "";
-  const publicOrigin = import.meta.env.VITE_PUBLIC_ORIGIN || window.location.origin;
-  const csatLink = csatToken ? `${String(publicOrigin).replace(/\/$/, "")}/csat/${csatToken}` : "";
-  let localQr = false;
-  try {
-    const host = new URL(publicOrigin).hostname;
-    localQr = host === "localhost" || host === "127.0.0.1";
-  } catch {
-    localQr = false;
-  }
+  const publicOrigin = csatPublicOrigin(import.meta.env.VITE_PUBLIC_ORIGIN, window.location.origin);
+  const csatLink = csatToken && publicOrigin ? `${publicOrigin}/csat/${csatToken}` : "";
+  const missingPublicOrigin = Boolean(csatToken) && !publicOrigin;
 
   useEffect(() => {
-    if (!csatLink) {
+    if (!qrOpen || !csatLink) {
       setQrSvg("");
       return undefined;
     }
@@ -279,24 +320,27 @@ export default function CallDetailPage() {
     return () => {
       active = false;
     };
-  }, [csatLink]);
+  }, [qrOpen, csatLink]);
 
   useEffect(() => {
     let active = true;
     let objectUrl = "";
     setAudioUrl("");
+    setAudioBuffer(null);
     setAudioError("");
     setActiveSegmentId("");
     user
       .getIdToken()
       .then((token) => apiBlob(`/api/calls/${callId}/audio`, { token }))
-      .then((blob) => {
+      .then(async (blob) => {
+        const buffer = await blob.arrayBuffer();
         const url = URL.createObjectURL(blob);
         if (!active) {
           URL.revokeObjectURL(url);
           return;
         }
         objectUrl = url;
+        setAudioBuffer(buffer);
         setAudioUrl(url);
       })
       .catch((error) => {
@@ -628,8 +672,21 @@ export default function CallDetailPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [neighborIndex, neighbors, navigate, location.state]);
 
+  useEffect(() => {
+    if (!menuOpen) {
+      return undefined;
+    }
+    function onPointer(event) {
+      if (!event.target.closest("[data-detail-menu]")) {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointer);
+    return () => document.removeEventListener("mousedown", onPointer);
+  }, [menuOpen]);
+
   if (loading) {
-    return <p className="text-muted">Yükleniyor</p>;
+    return <Skeleton lines={6} />;
   }
 
   if (!call) {
@@ -646,9 +703,10 @@ export default function CallDetailPage() {
   }
 
   const labels = speakerLabels(call.segments);
+  const transcriptCorrections = Array.isArray(call.transcriptCorrections) ? call.transcriptCorrections : [];
+  const transcriptCorrectionCount = transcriptCorrections.length;
   const audit = auditStatus(call);
   const comments = feedbackComments(call);
-  const hasFeedback = comments.length > 0 || (typeof call.csatScore === "number" && call.csatCount > 0);
   const showRoles = canCorrectRoles(call);
   const starts = Object.fromEntries(call.segments.map((segment) => [segment.segmentId, segment.startTime]));
   const hasMetrics = typeof call.turnCount === "number" || Array.isArray(call.speakerShares);
@@ -658,16 +716,15 @@ export default function CallDetailPage() {
       <p className="dossier-banner">Kalite Denetim Dosyası</p>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
-          <Link to="/calls" className="no-print text-sm text-muted">
-            Çağrılara dön
-          </Link>
-          <p className="mt-1 text-xs text-muted">
-            {call.callId}
-            {" · "}
+          <p className="text-xs text-muted">
             {formatCallDate(call.callDate)}
+            {" · "}
+            {call.callId}
           </p>
-          <h1 className="mt-1 text-[26px]">{call.representativeName || call.callId}</h1>
-          <p className="mt-1 flex items-center gap-2 text-sm text-muted">
+          <h1 className="mt-1">{call.representativeName || call.callId}</h1>
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-sm text-muted">
+            <StatusBadge call={call} />
+            <SignalList call={call} />
             <span>
               {sameIdentity(call.representativeName, call.representativeId) ? "Konuşma" : call.representativeId}
               {call.segments.length ? ` · ${call.segments.length} konuşma parçası` : ""}
@@ -677,10 +734,7 @@ export default function CallDetailPage() {
           </p>
         </div>
         <div className="no-print flex items-center gap-2">
-          <button type="button" className="btn-ghost" onClick={() => window.print()}>
-            Yazdır
-          </button>
-          <div className="relative">
+          <div className="relative" data-detail-menu>
           <button
             type="button"
             aria-expanded={menuOpen}
@@ -734,37 +788,24 @@ export default function CallDetailPage() {
         </p>
       ) : null}
       {call.errorMessage ? <p className="mt-3 max-w-xl text-sm text-muted">{call.errorMessage}</p> : null}
-      <SectionNav
-        visibleIds={[
-          "section-audio",
-          "section-transcript",
-          "section-evaluation",
-          "section-csat",
-          ...(showRoles ? ["section-roles"] : []),
-          "section-notes",
-        ]}
-      />
-      <div className="dossier-hero mt-2 grid items-start gap-4 lg:grid-cols-[minmax(0,1.45fr)_minmax(260px,0.7fr)]">
-        <div id="section-audio" ref={heroAudioRef} className="panel glass-card scroll-mt-28 p-4">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <StatusBadge call={call} />
-            <SignalList call={call} />
-          </div>
-          <div className="no-print flex items-center gap-3">
-            <button type="button" className="btn-primary size-11 shrink-0 rounded-full p-0" onClick={togglePlay} disabled={!audioUrl} aria-label={playing ? "Duraklat" : "Oynat"}>
-              {playing ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
-            </button>
-            <div className="min-w-0 flex-1">
-              <Waveform
-                src={audioUrl}
-                progress={playhead.duration ? playhead.time / playhead.duration : 0}
-                onSeek={seekRatio}
-              />
-              <p className="mt-1 text-xs tabular-nums text-muted">
-                {clock(playhead.time)} / {clock(playhead.duration)}
-              </p>
-            </div>
-          </div>
+      <div className="panel mt-4 flex flex-wrap items-center justify-between gap-4 p-3">
+        <div className="no-print flex items-center gap-3">
+          <button type="button" className="btn-primary size-11 shrink-0 rounded-full p-0" onClick={togglePlay} disabled={!audioUrl} aria-label={playing ? "Duraklat" : "Oynat"}>
+            {playing ? <Pause size={16} aria-hidden="true" /> : <Play size={16} aria-hidden="true" />}
+          </button>
+          <p className="text-sm tabular-nums text-muted">
+            {clock(playhead.time)} / {clock(playhead.duration)}
+          </p>
+        </div>
+        <ScoreGauge score={call.currentScore} originalScore={call.hasEvaluation ? call.originalScore : null} />
+      </div>
+      <div className="dossier-hero mt-4">
+        <div id="section-audio" ref={heroAudioRef} className="panel scroll-mt-28 p-4">
+          <Waveform
+            audioData={audioBuffer}
+            progress={playhead.duration ? playhead.time / playhead.duration : 0}
+            onSeek={seekRatio}
+          />
           {audioUrl ? (
             <audio
               ref={audioRef}
@@ -785,43 +826,9 @@ export default function CallDetailPage() {
             activeSegmentId={activeSegmentId}
             onSeek={playFrom}
           />
-          {audioError ? (
-            <p className="mt-3 text-sm text-danger" role="alert">
-              {audioError}
-            </p>
-          ) : null}
-        </div>
-        <div className="flex flex-col gap-4">
-          <div className="panel glass-card p-4">
-            <ScoreGauge
-              score={call.currentScore}
-              originalScore={call.hasEvaluation ? call.originalScore : null}
-            />
-            <p className={`mt-3 rounded-xl border px-3 py-2 text-sm ${AUDIT_TONE[audit.tone]}`}>{audit.label}</p>
-            {hasFeedback ? (
-              <div className="mt-3">
-                <p className="text-xs font-medium text-muted">Müşteri Geri Bildirimi</p>
-                <div className="mt-2">
-                  <CsatMeter average={call.csatScore} voteCount={call.csatCount} />
-                </div>
-                {comments.map((comment) => (
-                  <blockquote key={comment} className="mt-2 text-sm text-ink">
-                    “{comment}”
-                  </blockquote>
-                ))}
-              </div>
-            ) : (
-              <div className="mt-2">
-                <CsatMeter average={call.csatScore} voteCount={call.csatCount} />
-              </div>
-            )}
-            {call.hasEvaluation ? null : (
-              <p className="dossier-original mt-2 text-sm text-muted">Özgün AI puanı: {formatScore(call.originalScore)}</p>
-            )}
-          </div>
-          <div className="panel glass-card p-4">
+          <div className="mt-3">
             <TalkStack call={call} />
-            <dl className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+            <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
               <div>
                 <dt className="inline">İlk temsilci yanıtı </dt>
                 <dd className="inline text-ink">{formatSeconds(call.firstResponseSeconds)}</dd>
@@ -839,6 +846,12 @@ export default function CallDetailPage() {
               </p>
             ) : null}
           </div>
+          <p className={`mt-3 rounded-xl border px-3 py-2 text-sm ${AUDIT_TONE[audit.tone]}`}>{audit.label}</p>
+          {audioError ? (
+            <p className="mt-3 text-sm text-danger" role="alert">
+              {audioError}
+            </p>
+          ) : null}
         </div>
       </div>
 
@@ -868,19 +881,79 @@ export default function CallDetailPage() {
         </div>
       ) : null}
 
-      <div className="split-review mt-4 grid items-start gap-4 lg:grid-cols-[minmax(0,42%)_minmax(0,58%)]">
-        <div className="review-sticky space-y-4 lg:sticky lg:top-24 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:pr-1">
+      <div className="split-review mt-4 grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)_20rem]">
+        <div className="call-detail-sticky-column space-y-4 xl:pr-1">
           <div
             id="section-transcript"
             className={`scroll-mt-28 ${includeTranscript ? "print-transcript panel p-4" : "print-transcript is-off panel p-4"}`}
           >
-            <h2 className="text-base font-semibold">Tam transkript</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-semibold">Tam transkript</h2>
+                {transcriptCorrectionCount > 0 ? (
+                  <>
+                    <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
+                      {transcriptCorrectionCount} AI düzeltmesi
+                    </span>
+                    <InfoTip label="Transkript düzeltmeleri">
+                      Ses tanıma hataları değerlendirme sırasında bağlama göre düzeltildi; kayıtlı segment metni
+                      değiştirilmez.
+                    </InfoTip>
+                  </>
+                ) : null}
+              </div>
+              {transcriptCorrectionCount > 0 ? (
+                <div
+                  className="inline-flex rounded-lg border border-line bg-field p-0.5 text-xs"
+                  role="group"
+                  aria-label="Transkript görünümü"
+                >
+                  <button
+                    type="button"
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                      transcriptView === "original" ? "bg-canvas text-ink shadow-sm" : "text-muted hover:text-ink"
+                    }`}
+                    aria-pressed={transcriptView === "original"}
+                    onClick={() => {
+                      setTranscriptView("original");
+                      try {
+                        localStorage.setItem(TRANSCRIPT_VIEW_KEY, "original");
+                      } catch {
+                        /* ignore */
+                      }
+                    }}
+                  >
+                    Orijinal
+                  </button>
+                  <button
+                    type="button"
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                      transcriptView === "corrected" ? "bg-canvas text-ink shadow-sm" : "text-muted hover:text-ink"
+                    }`}
+                    aria-pressed={transcriptView === "corrected"}
+                    onClick={() => {
+                      setTranscriptView("corrected");
+                      try {
+                        localStorage.setItem(TRANSCRIPT_VIEW_KEY, "corrected");
+                      } catch {
+                        /* ignore */
+                      }
+                    }}
+                  >
+                    AI okuması
+                  </button>
+                </div>
+              ) : null}
+            </div>
             {call.segments.length === 0 ? (
               <p className="mt-3 text-sm text-muted">Transkript henüz yok.</p>
             ) : (
               <ul className="mt-3 flex flex-col gap-2">
                 {call.segments.map((segment) => {
                   const active = audioUrl && segment.segmentId === activeSegmentId;
+                  const role = call.speakerRoles?.[segment.speakerLabel];
+                  const rail = role === "Representative" ? "border-l-ink" : "border-l-muted";
+                  const segmentCorrections = correctionsForSegment(transcriptCorrections, segment.segmentId);
                   return (
                     <li key={segment.segmentId}>
                       <button
@@ -894,9 +967,7 @@ export default function CallDetailPage() {
                         }}
                         aria-current={active ? "true" : undefined}
                         title={segment.segmentId}
-                        className={`bubble w-full rounded-xl border px-3 py-2 text-left ${
-                          active ? "is-active" : "border-line"
-                        }`}
+                        className={`bubble w-full border-l-2 px-3 py-2 text-left ${active ? "is-active border-l-accent" : `${rail} border-line`}`}
                         onClick={() => playFrom(segment.startTime)}
                       >
                         <span className="text-xs text-muted">
@@ -904,7 +975,24 @@ export default function CallDetailPage() {
                           {" · "}
                           {clock(segment.startTime)}
                         </span>
-                        <span className="mt-1 block text-sm text-ink">{segment.text}</span>
+                        <span className="mt-1 block text-sm">
+                          <span className={transcriptCorrectionCount > 0 ? "print:hidden" : undefined}>
+                            <TranscriptSegmentText
+                              text={segment.text}
+                              corrections={segmentCorrections}
+                              mode={transcriptView}
+                            />
+                          </span>
+                          {transcriptCorrectionCount > 0 ? (
+                            <span className="hidden print:inline">
+                              <TranscriptSegmentText
+                                text={segment.text}
+                                corrections={segmentCorrections}
+                                mode="original"
+                              />
+                            </span>
+                          ) : null}
+                        </span>
                       </button>
                     </li>
                   );
@@ -916,7 +1004,14 @@ export default function CallDetailPage() {
 
         <div className="space-y-4">
           <div id="section-evaluation" className="panel scroll-mt-28 p-4">
-            <h2 className="text-base font-semibold">Değerlendirme</h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-base font-semibold">Değerlendirme</h2>
+              {call.items.length > 0 ? (
+                <p className="text-xs text-muted">
+                  Bu çağrı · AI ile aynı {agreementCount(call.items).aligned}/{agreementCount(call.items).total}
+                </p>
+              ) : null}
+            </div>
             {call.items.length === 0 ? <p className="mt-3 text-sm text-muted">Değerlendirme henüz yok.</p> : null}
             <ul className="mt-3 flex flex-col gap-3">
               {call.items.map((item) => {
@@ -926,44 +1021,53 @@ export default function CallDetailPage() {
                 const changed = (item.reviewerDecision && item.reviewerDecision !== item.aiAnswer) || Boolean(item.overrideReason);
                 const reasonValue = reasons[item.questionId] !== undefined ? reasons[item.questionId] : item.overrideReason || "";
                 const rubric = call.questions.find((question) => question.questionId === item.questionId);
-                const forceOpen = item.uncertaintyFlag && !item.reviewerDecision;
-                const expanded = forceOpen || openItem === item.questionId;
                 const uncertaintyBadge = uncertaintyBadgeLabel(item.uncertaintyCode);
                 return (
                   <li
                     key={item.questionId}
-                    className={`rounded-xl border p-3 ${rubric?.knockout ? "border-l-2 border-l-danger" : "border-line"} ${
-                      changed ? "border-l-2 border-l-muted" : ""
-                    }`}
+                    className={`rounded-xl border p-3 ${rubric?.knockout ? "border-l-2 border-l-danger" : "border-line"}`}
                   >
-                    <button type="button" className="w-full text-left" onClick={() => setOpenItem(expanded && !forceOpen ? "" : item.questionId)}>
-                      <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs ${answerClass(selected || item.aiAnswer)}`}>
-                        {ANSWER_LABELS[selected || item.aiAnswer] || "Yok"}
+                    <div>
+                      <span className="flex flex-wrap items-center gap-2">
+                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs ${answerClass(item.aiAnswer)}`}>
+                          AI {ANSWER_LABELS[item.aiAnswer] || "Yok"}
+                        </span>
+                        <span className={`inline-flex rounded-full border px-2 py-0.5 text-xs ${answerClass(item.reviewerDecision || "none")}`}>
+                          {item.reviewerDecision ? `Karar ${ANSWER_LABELS[item.reviewerDecision]}` : "Karar yok"}
+                        </span>
+                        {changed ? <span className="text-xs text-muted">Düzeltildi</span> : null}
+                        {rubric?.knockout ? <span className="text-xs text-danger">Zorunlu</span> : null}
+                        {uncertaintyBadge ? <span className="text-xs text-warning">{uncertaintyBadge}</span> : null}
                       </span>
                       <p className="mt-2 text-sm text-ink">{item.questionText}</p>
                       <p className="mt-1 text-xs text-muted">
                         {item.questionId} / v{item.questionVersion}
-                        {rubric?.knockout ? <span className="ml-2 text-danger">Zorunlu</span> : null}
-                        {uncertaintyBadge ? <span className="ml-2 text-warning">{uncertaintyBadge}</span> : null}
-                        {changed ? <span className="ml-2">Düzeltildi</span> : null}
                       </p>
-                    </button>
-                    {expanded ? (
-                      <div className="mt-3">
-                        <p className="text-xs text-muted">
-                          AI {ANSWER_LABELS[item.aiAnswer] || item.aiAnswer}
-                          {" · "}
-                          Karar {item.reviewerDecision ? ANSWER_LABELS[item.reviewerDecision] : "Yok"}
+                    </div>
+                    <div className="mt-3">
+                      {item.overrideReason ? (
+                        <p className="mt-2 text-sm text-ink">
+                          <span className="font-medium text-muted">Düzeltme gerekçesi: </span>
+                          {item.overrideReason}
                         </p>
-                        {item.overrideReason ? <p className="mt-2 text-sm text-ink">{item.overrideReason}</p> : null}
-                        {item.reviewReason ? (
-                          <p className={`mt-2 text-sm ${item.uncertaintyFlag && !item.reviewerDecision ? "text-warning" : "text-muted"}`}>
-                            {item.uncertaintyFlag && !item.reviewerDecision ? `İnceleme: ${item.reviewReason}` : item.reviewReason}
-                          </p>
-                        ) : null}
-                        {item.explanation ? <p className="mt-2 text-sm text-ink">{item.explanation}</p> : null}
-                        {item.evidence.length > 0 ? (
-                          <ul className="mt-2 flex flex-col gap-1">
+                      ) : null}
+                      {item.reviewReason ? (
+                        <p
+                          className={`mt-2 text-sm ${item.uncertaintyFlag && !item.reviewerDecision ? "text-warning" : "text-muted"}`}
+                        >
+                          {item.uncertaintyFlag && !item.reviewerDecision ? `İnceleme: ${item.reviewReason}` : item.reviewReason}
+                        </p>
+                      ) : null}
+                      {item.explanation ? (
+                        <div className="mt-2">
+                          <p className="text-xs font-medium text-muted">Gerekçe:</p>
+                          <p className="mt-1 text-sm text-ink">{item.explanation}</p>
+                        </div>
+                      ) : null}
+                      {item.evidence.length > 0 ? (
+                        <div className="mt-3">
+                          <p className="text-xs font-medium text-muted">Örnek:</p>
+                          <ul className="mt-1 flex flex-col gap-1">
                             {item.evidence.map((entry) => (
                               <li key={`${entry.segmentId}-${entry.quote}`}>
                                 <button
@@ -976,23 +1080,32 @@ export default function CallDetailPage() {
                               </li>
                             ))}
                           </ul>
-                        ) : null}
-                      </div>
-                    ) : null}
-                    <fieldset className="no-print mt-3 flex gap-4 text-sm">
-                      <legend className="sr-only">Karar</legend>
+                        </div>
+                      ) : null}
+                      {item.reviewerDecision || item.overrideReason ? (
+                        <button
+                          type="button"
+                          className="btn-ghost no-print mt-3 h-8 px-3 text-xs disabled:opacity-60"
+                          onClick={() => revertToAi(item.questionId)}
+                          disabled={revertingId === item.questionId}
+                        >
+                          {revertingId === item.questionId ? "Dönülüyor" : "AI kararına dön"}
+                        </button>
+                      ) : null}
+                    </div>
+                    <div className="no-print mt-3 inline-flex rounded-lg border border-line p-0.5" role="group" aria-label="Karar">
                       {["Yes", "No"].map((value) => (
-                        <label key={value} className="inline-flex items-center gap-2">
-                          <input
-                            type="radio"
-                            name={`decision-${item.questionId}`}
-                            checked={selected === value}
-                            onChange={() => setDrafts((current) => ({ ...current, [item.questionId]: value }))}
-                          />
+                        <button
+                          key={value}
+                          type="button"
+                          aria-pressed={selected === value}
+                          className={`rounded-md px-3 py-1 text-sm ${selected === value ? "bg-ink text-primary-ink" : "text-muted"}`}
+                          onClick={() => setDrafts((current) => ({ ...current, [item.questionId]: value }))}
+                        >
                           {ANSWER_LABELS[value]}
-                        </label>
+                        </button>
                       ))}
-                    </fieldset>
+                    </div>
                     {dirty && draft !== item.reviewerDecision ? (
                       <div className="no-print mt-3">
                         <label className="block text-sm font-medium" htmlFor={`reason-${item.questionId}`}>
@@ -1003,7 +1116,7 @@ export default function CallDetailPage() {
                           value={reasonValue}
                           maxLength={300}
                           onChange={(event) => setReasons((current) => ({ ...current, [item.questionId]: event.target.value }))}
-                          className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2 text-sm"
+                          className="field mt-1 text-sm"
                           rows={2}
                         />
                         <p className="text-xs text-muted">Seçim kaydedilmedi. Puan kayıtlı değerde kalır. Gerekçe en fazla 300 karakterdir.</p>
@@ -1018,7 +1131,7 @@ export default function CallDetailPage() {
                           </button>
                           <button
                             type="button"
-                            className="rounded-xl border border-line px-3 py-1.5 text-sm"
+                            className="btn-ghost h-8 px-3 text-xs"
                             onClick={() =>
                               setDrafts((current) => {
                                 const next = { ...current };
@@ -1031,16 +1144,6 @@ export default function CallDetailPage() {
                           </button>
                         </div>
                       </div>
-                    ) : null}
-                    {item.reviewerDecision || item.overrideReason ? (
-                      <button
-                        type="button"
-                        className="no-print mt-3 rounded-xl border border-line px-3 py-1.5 text-sm disabled:opacity-60"
-                        onClick={() => revertToAi(item.questionId)}
-                        disabled={revertingId === item.questionId}
-                      >
-                        {revertingId === item.questionId ? "Dönülüyor" : "AI Kararına Geri Dön"}
-                      </button>
                     ) : null}
                   </li>
                 );
@@ -1056,34 +1159,60 @@ export default function CallDetailPage() {
               </ul>
             ) : null}
           </div>
+        </div>
 
+        <div className="space-y-4">
           <div id="section-csat" className="panel scroll-mt-28 p-4 no-print">
-            <button type="button" className="text-base font-semibold" aria-expanded={qrOpen} onClick={() => setQrOpen((open) => !open)}>
-              Müşteri bağlantısı
-            </button>
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-semibold">Müşteri bağlantısı</h2>
+                <p className="mt-1 text-xs tabular-nums text-muted">
+                  {call.csatCount > 0 ? `${call.csatCount} oy` : "Henüz oy yok"}
+                  {typeof call.csatScore === "number" ? ` · ${formatScore(call.csatScore)}` : ""}
+                </p>
+              </div>
+              <button type="button" className="btn-ghost h-8 shrink-0 px-3 text-xs" aria-expanded={qrOpen} onClick={() => setQrOpen((open) => !open)}>
+                {qrOpen ? "Gizle" : "Bağlantıyı aç"}
+              </button>
+            </div>
+            {comments.length > 0 ? (
+              <div className="mt-3">
+                {comments.map((comment) => (
+                  <blockquote key={comment} className="mt-2 text-sm text-ink">
+                    “{comment}”
+                  </blockquote>
+                ))}
+              </div>
+            ) : null}
             {qrOpen ? (
               <div className="mt-3">
                 {call.csatCount > 0 ? (
                   <button
                     type="button"
-                    className="rounded-xl border border-line px-3 py-1.5 text-sm disabled:opacity-60"
+                    className="btn-ghost h-8 px-3 text-xs disabled:opacity-60"
                     onClick={resetCsat}
                     disabled={resettingCsat}
                   >
-                    {resettingCsat ? "Sıfırlanıyor" : "CSAT Oylarını Sıfırla"}
+                    {resettingCsat ? "Sıfırlanıyor" : "CSAT oylarını sıfırla"}
                   </button>
                 ) : null}
+                {missingPublicOrigin ? (
+                  <p className="mt-3 text-sm text-warning" role="status">
+                    Telefon için herkese açık adres yok. frontend/.env.local içinde VITE_PUBLIC_ORIGIN tanımlayın (Cloudflare
+                    tüneli veya aynı Wi‑Fi’de bilgisayar IP’si, örn. http://192.168.x.x:5173), Vite’ı yeniden başlatın ve
+                    sayfayı yenileyin.
+                  </p>
+                ) : null}
                 {csatLink ? (
-                  <div className="mt-3 flex flex-wrap items-start gap-4">
-                    {qrSvg ? <img src={qrSvg} alt="Müşteri değerlendirme QR kodu" width={220} height={220} /> : null}
-                    <div className="min-w-0 flex-1">
-                      <p className="break-all text-sm text-muted">{csatLink}</p>
-                      {localQr ? (
-                        <p className="mt-2 text-sm text-warning">Bu kod yalnızca bu bilgisayarda açılır. Telefonla oy için uygulamayı dış adreste açın.</p>
-                      ) : null}
-                    </div>
+                  <div className="mt-3">
+                    {qrSvg ? <img src={qrSvg} alt="Müşteri değerlendirme QR kodu" width={160} height={160} /> : null}
+                    <p className="mt-2 break-all text-xs text-muted">{csatLink}</p>
+                    <p className="mt-2 text-xs text-muted">
+                      QR’daki adres `https://…trycloudflare.com` ile başlamalıdır. Önce Mac’te bu adresi tarayıcıda açıp
+                      uygulamanın geldiğini doğrulayın.
+                    </p>
                   </div>
-                ) : (
+                ) : !csatToken ? (
                   <button
                     type="button"
                     className="btn-primary mt-3 disabled:opacity-60"
@@ -1092,7 +1221,7 @@ export default function CallDetailPage() {
                   >
                     {openingLink ? "Hazırlanıyor" : "QR kodunu göster"}
                   </button>
-                )}
+                ) : null}
                 {linkError ? (
                   <p className="mt-3 text-sm text-danger" role="alert">
                     {linkError}
@@ -1116,15 +1245,18 @@ export default function CallDetailPage() {
                 {labels.map((label) => (
                   <label key={label} className="text-sm">
                     {speakerRoleName(label, call.speakerRoles, labels)}
-                    <select
-                      className="mt-1 block w-full max-w-xs rounded-xl border border-line bg-canvas px-3 py-2"
-                      value={roleChoices[label] ?? ""}
-                      onChange={(event) => setRoleChoices((current) => ({ ...current, [label]: event.target.value }))}
-                    >
-                      <option value="">Seçin</option>
-                      <option value="Customer">Müşteri</option>
-                      <option value="Representative">Temsilci</option>
-                    </select>
+                    <div className="select-control mt-1 w-full">
+                      <select
+                        className="field w-full"
+                        value={roleChoices[label] ?? ""}
+                        onChange={(event) => setRoleChoices((current) => ({ ...current, [label]: event.target.value }))}
+                      >
+                        <option value="">Seçin</option>
+                        <option value="Customer">Müşteri</option>
+                        <option value="Representative">Temsilci</option>
+                      </select>
+                      <ChevronDown className="select-chevron" aria-hidden="true" />
+                    </div>
                   </label>
                 ))}
               </div>
@@ -1165,7 +1297,7 @@ export default function CallDetailPage() {
                   id="note"
                   value={noteText}
                   onChange={(event) => setNoteText(event.target.value)}
-                  className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
+                  className="field mt-1"
                   rows={3}
                 />
                 {noteError ? (
@@ -1183,24 +1315,26 @@ export default function CallDetailPage() {
       </div>
 
       {roleDialog ? (
-        <div className="no-print fixed inset-0 z-30 grid place-items-center bg-canvas/70 px-4">
-          <div className="panel w-full max-w-lg p-5" role="dialog" aria-modal="true">
-            <h2 className="text-lg font-semibold">Rol düzeltmesini onayla</h2>
-            <p className="mt-3 text-sm text-muted">
-              {call.hasEvaluation
-                ? "Onay, mevcut değerlendirmeyi ve tüm değerlendirici kararlarını siler. Ses, transkript, korunan sorular ve genel notlar kalır. Ardından aynı transkript ile yeniden değerlendirme kuyruğa alınır."
-                : "Kayıtlı bir değerlendirme yok. Onay, seçilen rolleri kaydeder ve ilk değerlendirmeyi aynı transkript ile kuyruğa alır. Varsayılan rol veya puan üretilmez."}
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="rounded-xl border border-line px-3 py-2 text-sm" onClick={() => setRoleDialog(false)} disabled={savingRoles}>
-                Vazgeç
-              </button>
-              <button type="button" className="btn-primary disabled:opacity-60" onClick={confirmRoles} disabled={savingRoles}>
-                {savingRoles ? "Kaydediliyor" : "Onayla"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title="Rol düzeltmesini onayla"
+          body={
+            call.hasEvaluation
+              ? "Onay, mevcut değerlendirmeyi ve tüm değerlendirici kararlarını siler. Ses, transkript, korunan sorular ve genel notlar kalır. Ardından aynı transkript ile yeniden değerlendirme kuyruğa alınır."
+              : "Kayıtlı bir değerlendirme yok. Onay, seçilen rolleri kaydeder ve ilk değerlendirmeyi aynı transkript ile kuyruğa alır. Varsayılan rol veya puan üretilmez."
+          }
+          onClose={() => {
+            if (!savingRoles) {
+              setRoleDialog(false);
+            }
+          }}
+        >
+          <button type="button" className="btn-ghost" onClick={() => setRoleDialog(false)} disabled={savingRoles}>
+            Vazgeç
+          </button>
+          <button type="button" className="btn-primary disabled:opacity-60" onClick={confirmRoles} disabled={savingRoles}>
+            {savingRoles ? "Kaydediliyor" : "Onayla"}
+          </button>
+        </ConfirmDialog>
       ) : null}
 
       <AudioMiniPlayer
@@ -1213,24 +1347,76 @@ export default function CallDetailPage() {
       />
 
       {deleteDialog ? (
-        <div className="no-print fixed inset-0 z-30 grid place-items-center bg-canvas/70 px-4">
-          <div className="panel w-full max-w-lg p-5" role="dialog" aria-modal="true">
-            <h2 className="text-lg font-semibold">{call.callId} silinsin mi?</h2>
-            <p className="mt-3 text-sm text-muted">
-              Ses kaydı, transkript, korunan soru kopyası, değerlendirme, yanıt kararları ve notlar kaldırılacak. Çağrıya erişim
-              kapanacak ve çağrı performans hesabından çıkacak.
-            </p>
-            <div className="mt-4 flex justify-end gap-2">
-              <button type="button" className="rounded-xl border border-line px-3 py-2 text-sm" onClick={() => setDeleteDialog(false)} disabled={deleting}>
-                Vazgeç
-              </button>
-              <button type="button" className="btn-danger disabled:opacity-60" onClick={confirmDelete} disabled={deleting}>
-                {deleting ? "Siliniyor" : "Sil"}
-              </button>
-            </div>
-          </div>
-        </div>
+        <ConfirmDialog
+          title={`${call.callId} silinsin mi?`}
+          body="Ses kaydı, transkript, korunan soru kopyası, değerlendirme, yanıt kararları ve notlar kaldırılacak. Çağrıya erişim kapanacak ve çağrı performans hesabından çıkacak."
+          onClose={() => {
+            if (!deleting) {
+              setDeleteDialog(false);
+            }
+          }}
+        >
+          <button type="button" className="btn-ghost" onClick={() => setDeleteDialog(false)} disabled={deleting}>
+            Vazgeç
+          </button>
+          <button type="button" className="btn-danger disabled:opacity-60" onClick={confirmDelete} disabled={deleting}>
+            {deleting ? "Siliniyor" : "Sil"}
+          </button>
+        </ConfirmDialog>
       ) : null}
     </section>
+  );
+}
+
+function ConfirmDialog({ title, body, onClose, children }) {
+  const ref = useRef(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    const node = ref.current;
+    node?.querySelector("button")?.focus();
+    function onKey(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeRef.current();
+        return;
+      }
+      if (event.key !== "Tab" || !node) {
+        return;
+      }
+      const focusable = [...node.querySelectorAll("button")].filter((element) => !element.disabled);
+      if (focusable.length === 0) {
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
+
+  return (
+    <div className="no-print fixed inset-0 z-30 grid place-items-center bg-canvas/70 px-4" onMouseDown={onClose}>
+      <div
+        ref={ref}
+        className="panel w-full max-w-lg p-5"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="confirm-title"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <h2 id="confirm-title" className="text-lg font-semibold">{title}</h2>
+        <p className="mt-3 text-sm text-muted">{body}</p>
+        <div className="mt-4 flex justify-end gap-2">{children}</div>
+      </div>
+    </div>
   );
 }

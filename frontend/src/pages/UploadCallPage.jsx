@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { Link, useNavigate, useOutletContext } from "react-router-dom";
 import { apiRequest, apiUpload } from "../api";
 import { classifyLocalFile, suggestRepresentativeId } from "../bulkUpload";
 import PageHeader from "../components/PageHeader";
 import Skeleton from "../components/Skeleton";
-import { sameIdentity } from "../present";
+import { clampIsoDayToToday, sameIdentity, todayIsoDay } from "../present";
 
 export default function UploadCallPage() {
   const { user } = useOutletContext();
@@ -15,7 +16,7 @@ export default function UploadCallPage() {
   const [formError, setFormError] = useState("");
   const [saving, setSaving] = useState(false);
   const [representativeId, setRepresentativeId] = useState("");
-  const [callDate, setCallDate] = useState("");
+  const [callDate, setCallDate] = useState(todayIsoDay);
   const [files, setFiles] = useState([]);
   const [report, setReport] = useState(null);
   const [dragOver, setDragOver] = useState(false);
@@ -117,7 +118,7 @@ export default function UploadCallPage() {
   }
 
   return (
-    <section className="max-w-2xl">
+    <section>
       <PageHeader
         eyebrow="İnceleme"
         title="Çağrı Yükle"
@@ -138,49 +139,9 @@ export default function UploadCallPage() {
       {loading ? <Skeleton lines={3} /> : null}
 
       {!loading && !pageError ? (
-        <form onSubmit={handleSubmit} className="panel mt-6 p-5">
-          <label className="block text-sm font-medium" htmlFor="representative">
-            Temsilci
-          </label>
-          {representatives.length === 0 ? (
-            <p className="mt-2 text-sm text-muted">
-              Aktif temsilci yok.{" "}
-              <Link to="/representatives" className="font-medium text-ink underline">
-                Temsilciler sayfasından bir temsilci ekleyin.
-              </Link>
-            </p>
-          ) : (
-            <select
-              id="representative"
-              required
-              value={representativeId}
-              onChange={(event) => setRepresentativeId(event.target.value)}
-              className="mt-2 w-full rounded-xl border border-line bg-canvas px-3 py-2"
-            >
-              {representatives.map((item) => {
-                const name = item.fullName || item.name;
-                return (
-                  <option key={item.representativeId} value={item.representativeId}>
-                    {sameIdentity(name, item.representativeId) ? name : `${name} · ${item.representativeId}`}
-                  </option>
-                );
-              })}
-            </select>
-          )}
-
-          <label className="mt-5 block text-sm font-medium" htmlFor="call-date">
-            Çağrı tarihi
-          </label>
-          <input
-            id="call-date"
-            type="date"
-            value={callDate}
-            onChange={(event) => setCallDate(event.target.value)}
-            className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
-          />
-
+        <form onSubmit={handleSubmit} className="panel mt-6 grid gap-6 p-5 lg:grid-cols-2">
           <div
-            className={`mt-5 rounded-3xl border border-dashed px-4 py-8 text-center ${dragOver ? "border-ink bg-raised" : "border-line"}`}
+            className={`flex min-h-56 flex-col items-center justify-center rounded-xl border border-dashed px-4 py-8 text-center ${dragOver ? "border-ink bg-raised" : "border-line"}`}
             onDragOver={(event) => {
               event.preventDefault();
               setDragOver(true);
@@ -204,39 +165,80 @@ export default function UploadCallPage() {
                 className="sr-only"
               />
             </label>
+            {preview.length > 0 ? (
+              <ul className="mt-4 w-full space-y-1 text-left text-sm">
+                {preview.map(({ file, row }) => (
+                  <li key={`${file.name}-${file.size}`} className={row.accepted ? "text-ink" : "text-danger"}>
+                    {file.name}
+                    <span className="ml-2 text-xs text-muted">{formatBytes(file.size)}</span>
+                    {row.accepted ? null : <span className="ml-2">{row.detail}</span>}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
-          {preview.length > 0 ? (
-            <ul className="mt-3 space-y-1 text-sm">
-              {preview.map(({ file, row }) => (
-                <li key={`${file.name}-${file.size}`} className={row.accepted ? "text-ink" : "text-danger"}>
-                  {file.name}
-                  <span className="ml-2 text-xs text-muted">{formatBytes(file.size)}</span>
-                  {row.accepted ? null : <span className="ml-2">{row.detail}</span>}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-
-          {formError ? (
-            <p className="mt-4 text-sm text-danger" role="alert">
-              {formError}
-            </p>
-          ) : null}
-
-          {selectedName ? (
-            <p className="mt-4 text-sm text-ink">
-              Seçili temsilci: {selectedName} · {queuedCount} dosya sıraya alınacak
-            </p>
-          ) : null}
-
-          <button
-            type="submit"
-            disabled={saving || representatives.length === 0}
-            className="btn-primary mt-6 disabled:opacity-60"
-          >
-            {saving ? "Sıraya alınıyor" : "Yükle"}
-          </button>
-          {report ? <UploadReport report={report} onOpenCalls={() => navigate("/calls")} /> : null}
+          <div>
+            <label className="block text-sm font-medium" htmlFor="representative">
+              Temsilci
+            </label>
+            {representatives.length === 0 ? (
+              <p className="mt-2 text-sm text-muted">
+                Aktif temsilci yok.{" "}
+                <Link to="/representatives" className="font-medium text-ink underline">
+                  Temsilciler sayfasından bir temsilci ekleyin.
+                </Link>
+              </p>
+            ) : (
+              <div className="select-control mt-2">
+                <select
+                  id="representative"
+                  required
+                  value={representativeId}
+                  onChange={(event) => setRepresentativeId(event.target.value)}
+                  className="field"
+                >
+                  {representatives.map((item) => {
+                    const name = item.fullName || item.name;
+                    return (
+                      <option key={item.representativeId} value={item.representativeId}>
+                        {sameIdentity(name, item.representativeId) ? name : `${name} · ${item.representativeId}`}
+                      </option>
+                    );
+                  })}
+                </select>
+                <ChevronDown className="select-chevron" aria-hidden="true" />
+              </div>
+            )}
+            <label className="mt-5 block text-sm font-medium" htmlFor="call-date">
+              Çağrı tarihi
+            </label>
+            <input
+              id="call-date"
+              type="date"
+              value={callDate}
+              max={todayIsoDay()}
+              onChange={(event) => setCallDate(clampIsoDayToToday(event.target.value))}
+              className="field mt-1"
+            />
+            {formError ? (
+              <p className="mt-4 text-sm text-danger" role="alert">
+                {formError}
+              </p>
+            ) : null}
+            {selectedName ? (
+              <p className="mt-4 text-sm text-ink">
+                Seçili temsilci: {selectedName} · {queuedCount} dosya sıraya alınacak
+              </p>
+            ) : null}
+            <button
+              type="submit"
+              disabled={saving || representatives.length === 0}
+              className="btn-primary mt-6 disabled:opacity-60"
+            >
+              {saving ? "Sıraya alınıyor" : "Yükle"}
+            </button>
+            {report ? <UploadReport report={report} onOpenCalls={() => navigate("/calls")} /> : null}
+          </div>
         </form>
       ) : null}
     </section>
@@ -284,7 +286,7 @@ function UploadReport({ report, onOpenCalls }) {
         </ul>
       ) : null}
       {report.queued.length > 0 ? (
-        <button type="button" onClick={onOpenCalls} className="mt-4 rounded-xl border border-line px-4 py-2 text-sm">
+        <button type="button" onClick={onOpenCalls} className="btn-ghost mt-4">
           Çağrı listesine git
         </button>
       ) : null}

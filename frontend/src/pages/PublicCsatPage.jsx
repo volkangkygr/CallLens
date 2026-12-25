@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { Star } from "lucide-react";
+import { publicRequest } from "../api";
 import { formatCallDate } from "../present";
 import { CallLensLogo } from "../components/CallLensLogo";
 
@@ -98,12 +99,12 @@ export default function PublicCsatPage() {
                     aria-pressed={score === value}
                     aria-label={label}
                     className={`flex min-h-14 flex-col items-center justify-center rounded-xl border ${
-                      score === value ? "border-transparent bg-accent text-accent-ink" : "border-line"
+                      score === value ? "border-ink text-ink" : "border-line text-muted"
                     }`}
                     onClick={() => setScore(value)}
                   >
                     <Star size={28} aria-hidden="true" fill={selected ? "currentColor" : "none"} />
-                    <span className={`mt-1 text-[10px] ${score === value ? "text-accent-ink" : "text-muted"}`}>{label}</span>
+                    <span className="mt-1 text-xs">{label}</span>
                   </button>
                 );
               })}

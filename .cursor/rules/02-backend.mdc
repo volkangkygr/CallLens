@@ -41,7 +41,7 @@ SDD 3.3.4, 3.4.3 ve `storeAudio()` kaydı Firebase Cloud Storage’da tutar. Spa
 - `companies/{companyId}/calls/{callId}`
 - `companies/{companyId}/calls/{callId}/questionSnapshot/{questionId}` — kabul anındaki `questionId`, metin ve `version`. Değerlendirmeden bağımsızdır. Soru sonradan değişse, işlem başarısız olsa veya rol düzeltmesi eski değerlendirmeyi silse de durur. Çağrı silinince silinir (FR-04).
 - `companies/{companyId}/calls/{callId}/segments/{segmentId}` — `order`, `speakerLabel`, `startTime`, `endTime`, `text`. Rol metnin içinde değildir; çağrı kaydındaki `speakerRoles` alanındadır.
-- `companies/{companyId}/calls/{callId}/evaluations/{evaluationId}`
+- `companies/{companyId}/calls/{callId}/evaluations/{evaluationId}` — `transcriptCorrections` (isteğe bağlı AI okuma düzeltmeleri; segment metnine yazılmaz, puanı etkilemez)
 - `companies/{companyId}/calls/{callId}/evaluations/{evaluationId}/items/{questionId}`
 - `companies/{companyId}/calls/{callId}/notes/{noteId}`
 - `processingTasks/{taskId}` — `companyId`, `callId`, `stage`, `state`, `roleRevision`, `ownerId`, zamanlar, `errorCategory`.

@@ -208,10 +208,10 @@ export default function RepresentativesPage() {
                     </td>
                     <td className="px-4 py-2">
                       <div className="flex gap-2">
-                        <button type="button" className="rounded-xl border border-line px-2.5 py-1 text-xs" onClick={() => openEdit(item)}>
+                        <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => openEdit(item)}>
                           Düzenle
                         </button>
-                        <button type="button" className="rounded-xl border border-line px-2.5 py-1 text-xs" onClick={() => requestToggle(item)}>
+                        <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => requestToggle(item)}>
                           {item.isActive ? "Pasifleştir" : "Aktifleştir"}
                         </button>
                       </div>
@@ -240,7 +240,7 @@ export default function RepresentativesPage() {
               >
                 Onayla
               </button>
-              <button type="button" className="rounded-xl border border-line px-4 py-2 text-sm" onClick={() => setPendingOff(null)}>
+              <button type="button" className="btn-ghost" onClick={() => setPendingOff(null)}>
                 Vazgeç
               </button>
             </div>
@@ -262,7 +262,7 @@ export default function RepresentativesPage() {
               id="rep-name"
               value={draft.fullName}
               onChange={(event) => setDraft({ ...draft, fullName: event.target.value })}
-              className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
+              className="field mt-1"
             />
             <label className="mt-4 block text-sm font-medium" htmlFor="rep-code">
               Sicil numarası
@@ -271,7 +271,7 @@ export default function RepresentativesPage() {
               id="rep-code"
               value={draft.employeeCode}
               onChange={(event) => setDraft({ ...draft, employeeCode: event.target.value })}
-              className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
+              className="field mt-1"
             />
             {formError ? (
               <p className="mt-4 text-sm text-danger" role="alert">
@@ -282,7 +282,7 @@ export default function RepresentativesPage() {
               <button type="submit" disabled={saving} className="btn-primary disabled:opacity-60">
                 {saving ? "Kaydediliyor" : "Kaydet"}
               </button>
-              <button type="button" onClick={() => setDraft(null)} className="rounded-xl border border-line px-4 py-2 text-sm">
+              <button type="button" onClick={() => setDraft(null)} className="btn-ghost">
                 İptal
               </button>
             </div>

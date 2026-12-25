@@ -1,12 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { NavLink, Outlet, useLocation } from "react-router-dom";
-import { BarChart3, ListChecks, LogOut, Moon, PanelLeft, Phone, Search, Sun, Upload, Users } from "lucide-react";
+import { Outlet, useLocation } from "react-router-dom";
+import { BarChart3, ListChecks, LogOut, Moon, PanelLeft, Phone, Search, Sun, Users } from "lucide-react";
 import CommandPalette from "./CommandPalette";
 import { CallLensLogo } from "./CallLensLogo";
 import MotionIconButton from "./MotionIconButton";
-import PageTransition from "./PageTransition";
 import ShellNav from "./ShellNav";
-import SidebarSpotlight from "./SidebarSpotlight";
 import { readCatalog, subscribeCatalog } from "../catalog";
 import { queueCount } from "../present";
 import { applyTheme, readTheme } from "../theme";
@@ -87,12 +85,11 @@ export default function AppShell({ companyName, onSignOut, user }) {
   }, []);
 
   const queued = queueCount(calls);
-  const critical = calls.filter((call) => call?.knockoutFailed && call.processingStatus !== "Deleting").length;
   const account = accountIdentity(user);
 
   return (
     <div className={`shell ${compact ? "is-compact" : ""}`}>
-      <SidebarSpotlight className={`app-sidebar no-print ${compact ? "is-compact" : ""}`}>
+      <aside className={`app-sidebar no-print ${compact ? "is-compact" : ""}`}>
         <div className="brand-block">
           <div className={`brand-mark ${compact ? "is-compact" : ""}`}>
             <div className="brand-logo-slot">
@@ -109,7 +106,7 @@ export default function AppShell({ companyName, onSignOut, user }) {
           </div>
           {!compact ? <p className="brand-tagline mt-2 truncate px-0.5">{companyName}</p> : null}
         </div>
-        <ShellNav groups={groups} queued={queued} compact={compact} />
+        <ShellNav groups={groups} queued={queued} />
         <div className={`sidebar-footer mt-auto px-1 pt-4 ${compact ? "is-compact" : ""}`} title={account.email || undefined}>
           <div className="sidebar-footer-inner">
             <span
@@ -129,7 +126,7 @@ export default function AppShell({ companyName, onSignOut, user }) {
             </MotionIconButton>
           </div>
         </div>
-      </SidebarSpotlight>
+      </aside>
       <div className="shell-main">
         <div className="topbar-shield no-print">
           <header className="topbar">
@@ -148,11 +145,6 @@ export default function AppShell({ companyName, onSignOut, user }) {
                 Ara
                 <kbd className="text-xs text-muted">⌘K</kbd>
               </button>
-              {critical > 0 ? (
-                <span className="badge-count" title="Kritik ihlal">
-                  {critical}
-                </span>
-              ) : null}
               <MotionIconButton
                 className="icon-btn size-9"
                 aria-label={theme === "dark" ? "Açık tema" : "Koyu tema"}
@@ -160,17 +152,11 @@ export default function AppShell({ companyName, onSignOut, user }) {
               >
                 {theme === "dark" ? <Sun size={16} aria-hidden="true" /> : <Moon size={16} aria-hidden="true" />}
               </MotionIconButton>
-              <NavLink to="/calls/upload" className="btn-primary">
-                <Upload size={15} aria-hidden="true" />
-                Çağrı Yükle
-              </NavLink>
             </div>
           </header>
         </div>
         <main className="page-content">
-          <PageTransition>
-            <Outlet context={{ user }} />
-          </PageTransition>
+          <Outlet context={{ user }} />
         </main>
       </div>
       <CommandPalette key={paletteKey} open={paletteOpen} onClose={() => setPaletteOpen(false)} />

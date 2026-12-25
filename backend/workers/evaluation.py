@@ -7,7 +7,14 @@ logger = logging.getLogger("uvicorn.error")
 
 from pydantic import Field, ValidationError
 
-from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem, QuestionResult
+from schemas.evaluation import (
+    ModelEvaluation,
+    PreparedEvaluation,
+    PreparedItem,
+    PreparedTranscriptCorrection,
+    QuestionResult,
+    TranscriptCorrectionsOutput,
+)
 from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, settings
 from core.pipeline_log import log_gemini_attempt, log_stage
 from services.address_conflict import apply_address_conflicts
@@ -22,6 +29,9 @@ from services.scoring import (
 )
 
 _COMPACT_QUESTION_COUNT = 6
+_MAX_TRANSCRIPT_CORRECTIONS = 15
+_MAX_TRANSCRIPT_CORRECTION_REASON = 120
+_MAX_TRANSCRIPT_CORRECTED_LEN = 80
 _DEFAULT_TIMEOUT_SECONDS = 120
 _RETRY_ATTEMPTS = 3
 _RETRY_INITIAL_DELAY_SECONDS = 0.5
@@ -116,11 +126,30 @@ def build_prompt(
         [
             "Her soruyu temsilcinin davranışına göre Yes, No veya Unresolved yanıtla.",
             (
+                "Yalnızca Representative etiketli segmentlerdeki davranışları puanla; "
+                "Customer segmentlerindeki küfür, hakaret, öfke veya kaba ifadeleri "
+                "asla temsilcinin aleyhine (No) sayma."
+            ),
+            (
+                "Temsilcinin hemen fark edip düzelttiği veya özür dilediği basit dil sürçmelerini "
+                "(yanlış kelime/ürün adı vb.) tek başına saygısızlık veya profesyonellik dışı sayma."
+            ),
+            (
+                'Bir kriter "müşteriyi adıyla selamlama/hitap" istiyorsa, temsilcinin kendi adını '
+                "söylemesi kanıt sayılmaz; müşterinin adının öğrenildikten sonra kullanıldığı segmenti "
+                "veya yokluğunu esas al."
+            ),
+            (
                 "explanation tek Türkçe cümle olsun, "
-                f"en fazla {word_limit} kelime içersin, kanıta dayansın ve alıntıyı tekrar etmesin."
+                f"en fazla {word_limit} kelime içersin, kanıta dayansın ve alıntıyı tekrar etmesin; "
+                "alıntıda geçmeyen bilgiyi yazma (ör. müşteri numarası yerine kimlik numarası)."
             ),
             "reviewReason Türkçe olsun.",
             "evidence.quote, ilgili segment metninin birebir alt dizisi olsun.",
+            (
+                "Kriterdeki eylem ile seçtiğin evidence.quote birebir örtüşsün; sorunun kendisini değil, "
+                "temsilcinin kriteri karşılayan veya ihlal eden somut ifadesini alıntıla."
+            ),
             "Yes yanıtında en az bir gerçek segmentId zorunludur; geçerli kanıt olmadan Yes verme.",
             (
                 "Yokluk kaynaklı No (yapmadı, sormadı, sunmadı) için görüşmenin ilgili kısmındaki "
@@ -134,6 +163,8 @@ def build_prompt(
             "Transkript ASR çıktısıdır; özel isim ve telaffuzlarda yazım kayması olabilir.",
             "Yalnızca yazım tutarsızlığından saygısızlık veya yanlış hitap çıkarma.",
             "Ton ve telaffuz için açık kanıt yoksa emin değilsen Unresolved ver.",
+            "evidence.quote ve değerlendirme kanıtı ham segment metninden alınsın.",
+            "segmentId yalnızca yukarıdaki segment kimliklerinden biri olsun.",
         ]
     )
     if len(questions) >= _COMPACT_QUESTION_COUNT:
@@ -167,6 +198,76 @@ def build_prompt(
         )
         lines.append("evidence.quote ilgili segment metninin birebir alt dizisi olsun.")
     return "\n".join(lines)
+
+
+def build_transcript_corrections_prompt(segments: list[dict]) -> str:
+    lines = [
+        "Türkçe müşteri hizmetleri çağrısı ASR transkripti.",
+        "Görev: transcriptCorrections listesine yalnızca bağlamı bozan bariz ses tanıma hatalarını yaz.",
+        "Konuşma dili, küfür, gramer ve noktalamayı düzeltme; sadece yanlış kelime veya marka/isim kaymaları.",
+        "original ilgili segment metninin birebir alt dizisi olmalı.",
+        "segmentId aşağıdaki kimliklerden biri olmalı.",
+        "Tüm segmentleri tara; e-posta, marka, finans terimi, yanlış ek ve fonetik kaymalarda giriş ekle.",
+        "En fazla 15 giriş. Gerçekten hata yoksa boş dizi döndür.",
+        "Örnek: SEG-012|faizsiz iyade|faizsiz iade|Finansal iade bağlamı",
+        "",
+        "Segmentler:",
+    ]
+    for segment in collapse_repeated_hallucinations(segments):
+        lines.append(f"{segment['segmentId']}|{segment['text']}")
+    return "\n".join(lines)
+
+
+def request_transcript_corrections(
+    segments: list[dict],
+    api_key: str,
+    model: str,
+    call_id: str | None = None,
+) -> tuple[PreparedTranscriptCorrection, ...]:
+    prompt = build_transcript_corrections_prompt(segments)
+    started = time.perf_counter()
+    try:
+        result = generate_json(
+            prompt,
+            TranscriptCorrectionsOutput,
+            api_key,
+            model,
+            call_id=call_id,
+            disable_thinking=True,
+            budget_seconds=None,
+            timeout_seconds=settings.evaluation_gemini_timeout_seconds,
+            retry_attempts=2,
+            budget_error_category="evaluation_failed",
+        )
+        if not isinstance(result.value, TranscriptCorrectionsOutput):
+            payload = TranscriptCorrectionsOutput.model_validate(result.value)
+        else:
+            payload = result.value
+        wrapper = ModelEvaluation(
+            speakerRoles=[],
+            items=[],
+            transcriptCorrections=payload.transcriptCorrections,
+        )
+        corrections = sanitize_transcript_corrections(wrapper, segments)
+        if call_id:
+            log_stage(
+                call_id,
+                "transcript_corrections",
+                event="end",
+                duration_ms=_duration_ms_since(started),
+                confirmed_role_map="present" if corrections else "absent",
+            )
+        return corrections
+    except Exception:
+        if call_id:
+            log_stage(
+                call_id,
+                "transcript_corrections",
+                event="end",
+                duration_ms=_duration_ms_since(started),
+                error_category="transcript_corrections_failed",
+            )
+        return ()
 
 
 def request_model_evaluation(
@@ -893,6 +994,55 @@ def _fold(text: str) -> str:
     return " ".join(text.casefold().split()).replace("i̇", "i")
 
 
+def sanitize_transcript_corrections(
+    model: ModelEvaluation,
+    segments: list[dict],
+) -> tuple[PreparedTranscriptCorrection, ...]:
+    texts = {
+        segment["segmentId"]: segment["text"]
+        for segment in segments
+        if isinstance(segment.get("segmentId"), str) and isinstance(segment.get("text"), str)
+    }
+    kept: list[PreparedTranscriptCorrection] = []
+    spans_by_segment: dict[str, list[tuple[int, int]]] = {}
+    for entry in model.transcriptCorrections:
+        if len(kept) >= _MAX_TRANSCRIPT_CORRECTIONS:
+            break
+        segment_id = entry.segmentId.strip()
+        text = texts.get(segment_id)
+        if text is None:
+            continue
+        original_raw = entry.original.strip()
+        corrected_raw = entry.corrected.strip()
+        if not original_raw or not corrected_raw or original_raw == corrected_raw:
+            continue
+        if len(corrected_raw) > _MAX_TRANSCRIPT_CORRECTED_LEN:
+            corrected_raw = corrected_raw[:_MAX_TRANSCRIPT_CORRECTED_LEN].rstrip()
+        matched = _verbatim_quote(original_raw, text)
+        if matched is None:
+            continue
+        start = text.find(matched)
+        if start < 0:
+            continue
+        end = start + len(matched)
+        existing = spans_by_segment.setdefault(segment_id, [])
+        if any(not (end <= span_start or start >= span_end) for span_start, span_end in existing):
+            continue
+        existing.append((start, end))
+        reason = entry.reason.strip()
+        if len(reason) > _MAX_TRANSCRIPT_CORRECTION_REASON:
+            reason = reason[:_MAX_TRANSCRIPT_CORRECTION_REASON].rstrip()
+        kept.append(
+            PreparedTranscriptCorrection(
+                segment_id=segment_id,
+                original=matched,
+                corrected=corrected_raw,
+                reason=reason,
+            )
+        )
+    return tuple(kept)
+
+
 def assess_model_output(
     model: ModelEvaluation,
     segments: list[dict],
@@ -933,6 +1083,7 @@ def assess_model_output(
         knockout_failed=failed,
         evaluation_model=evaluation_model.strip(),
         evaluation_fallback_used=evaluation_fallback_used,
+        transcript_corrections=sanitize_transcript_corrections(model, segments),
     )
     return Assessment("ready", prepared)
 

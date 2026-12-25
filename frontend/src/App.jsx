@@ -1,10 +1,12 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   BrowserRouter,
   Navigate,
+  Outlet,
   Route,
   Routes,
   useNavigate,
+  useOutletContext,
 } from "react-router-dom";
 import {
   onAuthStateChanged,
@@ -14,14 +16,32 @@ import {
 import { auth } from "./firebase";
 import { apiRequest } from "./api";
 import AppShell from "./components/AppShell";
-import CallDetailPage from "./pages/CallDetailPage";
 import CallsPage from "./pages/CallsPage";
-import PerformancePage from "./pages/PerformancePage";
 import QuestionsPage from "./pages/QuestionsPage";
 import RepresentativesPage from "./pages/RepresentativesPage";
 import PublicCsatPage from "./pages/PublicCsatPage";
-import UploadCallPage from "./pages/UploadCallPage";
 import { CallLensLogo } from "./components/CallLensLogo";
+
+const CallDetailPage = lazy(() => import("./pages/CallDetailPage"));
+const PerformancePage = lazy(() => import("./pages/PerformancePage"));
+const UploadCallPage = lazy(() => import("./pages/UploadCallPage"));
+
+function PageLoading() {
+  return (
+    <div className="p-6">
+      <p className="sr-only">Sayfa yükleniyor</p>
+    </div>
+  );
+}
+
+function PageSuspense() {
+  const shellContext = useOutletContext();
+  return (
+    <Suspense fallback={<PageLoading />}>
+      <Outlet context={shellContext} />
+    </Suspense>
+  );
+}
 
 function signInMessage(code) {
   if (code === "auth/invalid-email") {
@@ -105,8 +125,11 @@ function ReviewerApp() {
 
   if (user === undefined) {
     return (
-      <main className="grid min-h-screen place-items-center text-muted">
-        <p>Yükleniyor</p>
+      <main className="grid min-h-screen place-items-center bg-canvas">
+        <div>
+          <CallLensLogo variant="full" theme="light" size={36} />
+          <p className="sr-only">Yükleniyor</p>
+        </div>
       </main>
     );
   }
@@ -124,13 +147,15 @@ function ReviewerApp() {
               />
             }
           >
-            <Route path="/calls" element={<CallsPage />} />
-            <Route path="/calls/upload" element={<UploadCallPage />} />
-            <Route path="/calls/:callId" element={<CallDetailPage />} />
-            <Route path="/questions" element={<QuestionsPage />} />
-            <Route path="/representatives" element={<RepresentativesPage />} />
-            <Route path="/performance" element={<PerformancePage />} />
-            <Route path="*" element={<Navigate to="/calls" replace />} />
+            <Route element={<PageSuspense />}>
+              <Route path="/calls" element={<CallsPage />} />
+              <Route path="/calls/upload" element={<UploadCallPage />} />
+              <Route path="/calls/:callId" element={<CallDetailPage />} />
+              <Route path="/questions" element={<QuestionsPage />} />
+              <Route path="/representatives" element={<RepresentativesPage />} />
+              <Route path="/performance" element={<PerformancePage />} />
+              <Route path="*" element={<Navigate to="/calls" replace />} />
+            </Route>
           </Route>
         </Routes>
       ) : (
@@ -182,8 +207,8 @@ function LoginForm({
           Türkçe çağrı kayıtlarını transkript, rubrik ve müşteri geri bildirimiyle denetleyin.
         </p>
         <div className="login-wave" aria-hidden="true">
-          {Array.from({ length: 24 }, (_, index) => (
-            <span key={index} style={{ height: `${20 + (index % 5) * 14}%` }} />
+          {Array.from({ length: 7 }, (_, index) => (
+            <span key={index} />
           ))}
         </div>
       </div>

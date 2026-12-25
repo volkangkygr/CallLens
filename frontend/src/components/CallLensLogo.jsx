@@ -55,20 +55,10 @@ export function CallLensLogo({ variant = "full", theme = "light", size = 36, cla
           className={`min-w-0 truncate leading-none tracking-tight ${wordmarkClass}`}
           style={{ fontSize: `${Math.round(size * 0.58)}px` }}
         >
-          <span className="font-bold">Call</span>
+          <span className="font-semibold">Call</span>
           <span className="font-normal opacity-90">Lens</span>
         </span>
       ) : null}
     </div>
   );
-}
-
-/** Eski API ile uyum: yalnızca ikon */
-export function LogoMark({ onDark = false, size = 32, className = "" }) {
-  return <CallLensLogo variant="icon" theme={onDark ? "dark" : "light"} size={size} className={className} />;
-}
-
-/** Eski API: tam logo */
-export function LogoWordmark({ onDark = false, height = 32, className = "" }) {
-  return <CallLensLogo variant="full" theme={onDark ? "dark" : "light"} size={height} className={className} />;
 }

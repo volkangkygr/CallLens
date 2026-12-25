@@ -18,7 +18,7 @@ speech-to-text transcription, company-specific question-based evaluation, and re
 monitoring within a unified web application.
 The proposed architecture consists of a React-based frontend [6], a Python backend using FastAPI [7], 
 Firebase services [8] for authentication and persistent data storage, and a background processing subsystem 
-that utilizes Whisper [12] and pyannote [13] for speech processing. An external large language model service, 
+that uses the Groq Whisper API [12] with local mlx-whisper fallback and pyannote [13] diarization for speech processing. An external large language model service, 
 initially Gemini API [14], is used to evaluate transcribed conversations against company-defined Yes/No 
 questions and generate explanations and supporting evidence.
 The system design emphasizes company-level data isolation, secure access control, reliable background 
@@ -61,8 +61,8 @@ CallLens — System Design Document
 CallLens is designed as a multi-tenant application in which each reviewer account belongs to exactly one 
 company. Firebase Authentication [10] will manage user authentication, while the Python backend will verify the 
 authenticated user's company association and enforce company-specific authorization for every protected 
-operation. Firebase Firestore [9] and Cloud Storage [11] will provide persistent storage, with access restrictions 
-to prevent unauthorized access to another company's records and audio files. Service credentials will be 
+operation. Firebase Firestore [9] provides persistent application records; call audio is stored on local disk under 
+backend/storage/audio/ to limit Firebase Spark plan cost, with access restrictions enforced by the backend. Service credentials will be 
 protected, and communication with external services will use HTTPS.
 2. Reliability and Data Consistency (NFR-04, NFR-05, NFR-06, NFR-07)
 The system will preserve accepted calls, question snapshots, transcripts, evaluation results, and reviewer 
@@ -74,8 +74,8 @@ and remove the call from performance calculations.
 3. Performance and Controlled Processing (NFR-08, NFR-09, NFR-10)
 CallLens will process recordings asynchronously through a dedicated background worker, allowing reviewers to 
 continue using the web interface while processing is ongoing. A persistent task queue will limit processing to 
-one active task across the application, while additional accepted calls remain pending. Whisper [12] and 
-pyannote [13] will initially run locally on the development computer. Processing performance will be measured 
+one active task across the application, while additional accepted calls remain pending. Speech processing uses 
+Groq Whisper API with local mlx-whisper fallback and local pyannote [13] on the development computer. Processing performance will be measured 
 against the initial RAD targets, including the 15-minute active processing target for ten-minute recordings and 
 the 3-second response target for review pages.
 4. Maintainability and Modularity (NFR-14, NFR-17, NFR-18)
@@ -93,8 +93,8 @@ confirmation required for destructive operations. The system will support human 
 automatically making employment-related decisions.
 6. Cost Efficiency and Resource Management (NFR-16, NFR-23)
 CallLens will prioritize free or low-cost technologies suitable for an academic prototype. The React and FastAPI 
-applications, together with the Whisper and pyannote speech-processing components, will initially run on a 
-MacBook Air M1 with 8 GB RAM. Firebase services and a Gemini API model with an available free tier will be 
+applications, together with the Groq/mlx-whisper and pyannote speech-processing components, will initially run on a 
+MacBook Air M1 with 8 GB RAM. Firebase Firestore and a Gemini API model with an available free tier will be 
 used within their applicable quotas and service conditions. The system will avoid unnecessary duplicate 
 processing requests and use a single active processing worker to control resource consumption. Hardware 
 limitations, processing times, service quotas, and potential costs will be evaluated during implementation and 
@@ -108,10 +108,10 @@ CallLens — System Design Document
 
 recordings and produces results that reviewers rely on. Performance, cost efficiency, and development effort 
 are balanced against these two goals. The main trade-offs are the following:
-• Performance vs. cost: Running Whisper and pyannote locally on the MacBook Air M1 avoids paid computing 
-resources, but limits processing speed and memory. This is accepted for an academic prototype. Model sizes 
-and runtime settings will be chosen according to the 8 GB limit, and the 15-minute processing target for ten-
-minute recordings will be verified by measurement.
+• Performance vs. cost: Local pyannote diarization and mlx-whisper fallback reduce reliance on paid compute; Groq 
+Whisper API usage and local storage (instead of Cloud Storage for audio) limit Firebase Spark cost. Model sizes 
+and runtime settings will consider the 8 GB limit, and the 15-minute processing target for ten-minute recordings 
+will be verified by measurement.
 • Performance vs. reliability and consistency: A single active processing task, transactional acquisition of the 
 processing slot, and role-revision checks reduce throughput and add processing overhead. They are accepted 
 because they prevent duplicate processing, stale results overwriting current data, and results being stored for 
@@ -162,7 +162,7 @@ React: A JavaScript library used to develop the web-based user interface of Call
 FastAPI: A Python web framework used to implement the backend API of CallLens [7].
 Firebase: A cloud-based platform providing authentication, database, and file storage services for CallLens [8].
 Cloud Firestore: Firebase’s NoSQL document database used to store persistent application data [9].
-Cloud Storage: A cloud-based file storage service used to retain uploaded call recordings [11].
+Cloud Storage: A Firebase file storage service [11]; call audio in this prototype is stored on local disk instead (Section 3.4).
 Firebase Authentication: A Firebase service used to authenticate reviewer accounts [10].
 Whisper: A speech recognition model used to transcribe Turkish call recordings into text [12].
 pyannote: A speech processing toolkit used to identify and distinguish speakers within recorded calls [13].
@@ -218,14 +218,14 @@ notes, and view representative performance.
 Application and Business Logic Subsystem: Uses Python and FastAPI to handle application requests, enforce 
 company-level authorization, manage call records and question versions, calculate evaluation scores, and 
 coordinate the other subsystems.
-Speech Processing Subsystem: Uses Whisper and pyannote to process uploaded Turkish recordings, 
-distinguish speakers, and generate speaker-labeled transcript segments. Processing is performed by a 
-dedicated local background worker.
+Speech Processing Subsystem: Uses Groq Whisper API with local mlx-whisper fallback and pyannote to process 
+uploaded Turkish recordings, distinguish speakers, and generate speaker-labeled transcript segments. Processing is 
+performed by a dedicated local background worker.
 AI Evaluation Subsystem: Communicates with the external Gemini API to interpret speaker roles and evaluate 
 transcripts against company-specific Yes/No questions. It validates the returned answers, explanations, 
 evidence, and uncertainty indicators before the results are stored.
-Data Management Subsystem: Uses Firebase Authentication, Cloud Firestore, and Cloud Storage to support 
-authentication, persistent application records, and protected audio storage.
+Data Management Subsystem: Uses Firebase Authentication and Cloud Firestore for authentication and persistent 
+application records; protected call audio is stored on local disk (backend/storage/audio/) under backend control.
 The Presentation Subsystem communicates with the Application and Business Logic Subsystem through 
 defined API endpoints. The backend coordinates background tasks, communicates with the AI Evaluation and 
 Data Management Subsystems, and provides validated results to the web interface. The Speech Processing 
@@ -260,7 +260,7 @@ The Presentation Subsystem is implemented using React [6] and provides the web-b
 authenticated company reviewers.
 Its main responsibilities are:
 • Displaying the login interface and handling user authentication interactions.
-• Providing call upload forms, company-specific evaluation question management, and call lists.
+• Providing multi-file call upload forms, the Representatives screen, company-specific evaluation question management, and call lists.
 • Displaying recorded audio, speaker-labeled transcripts, evaluation answers, explanations, supporting 
 evidence, and review flags.
 • Supporting reviewer corrections of evaluation answers and speaker roles.
@@ -279,7 +279,7 @@ The Application and Business Logic Subsystem is implemented using Python and Fas
 central coordination layer of CallLens.
 Its main responsibilities are:
 • Validating authenticated requests and enforcing company-level authorization.
-• Validating uploaded recordings, representative information, and call dates.
+• Validating uploaded recordings (including multi-file batch submissions), representative information, and call dates.
 • Managing company-specific evaluation questions and retaining their identifiers, texts, and versions for each 
 accepted call.
 • Creating and managing call records and their processing states.
@@ -294,15 +294,14 @@ It remains responsible for enforcing business rules independently of the languag
 Figure 3. Application and Business Logic Subsystem Component Diagram
 3.2.3. Speech Processing Subsystem
 The Speech Processing Subsystem is responsible for converting supported Turkish customer service 
-recordings into speaker-labeled transcripts. It uses Whisper [12] for automatic speech recognition and pyannote 
-[13] for speaker diarization. These components initially execute locally through a dedicated Python background 
-worker.
+recordings into speaker-labeled transcripts. It uses the Groq Whisper API with local mlx-whisper fallback for Turkish 
+automatic speech recognition and pyannote [13] for speaker diarization through a dedicated Python background worker.
 Its main responsibilities are:
 • Retrieving accepted audio recordings for processing.
 • Identifying speech segments belonging to different speakers.
 • Converting spoken Turkish into text.
 • Combining speech recognition and diarization outputs into speaker-labeled transcript segments.
-• Validating that the processed recording contains exactly two distinct speaker labels.
+• Validating that the processed recording contains two to four distinct speaker labels (exactly one Representative after role assignment).
 • Returning validated transcript segments or structured processing errors to the coordinating backend. Validated 
 segments are persisted through the Data Access Service of the Data Management Subsystem under the control 
 of the Processing Task Coordinator, which confirms the task identity and role revision before the result is 
@@ -324,6 +323,7 @@ Its main responsibilities are:
 • Preparing evaluation requests using the established speaker roles and the retained company question set.
 • Obtaining a Yes, No, or unresolved result for every retained question.
 • Obtaining explanations, relevant transcript evidence, and uncertainty information for the generated results.
+• Returning supplementary review signals (sentiment, escalation risk, knockout failure) that do not alter BR-03 scoring.
 • Validating the completeness and structure of external model responses.
 • Returning validated evaluation results or controlled error information to the Application and Business Logic 
 Subsystem.
@@ -333,7 +333,7 @@ Figure 5. AI Evaluation Subsystem Component Diagram
 3.2.5. Data Management Subsystem
 The Data Management Subsystem provides authentication integration and persistent storage through Firebase 
 services [8]. It uses Firebase Authentication [10] for reviewer authentication, Cloud Firestore [9] for structured 
-application records, and Cloud Storage [11] for uploaded call recordings.
+application records; call audio files are stored on the local development disk, not in Cloud Storage [11].
 Its main responsibilities are:
 • Supporting authentication of project-provisioned reviewer accounts.
 • Storing company associations, representative information, evaluation questions, and question versions.
@@ -390,16 +390,14 @@ while additional accepted tasks remain in a persistent queue. The task coordinat
 processing states and task information in Cloud Firestore so that accepted tasks can be recovered after 
 application restarts.
 3. Local Speech Processing Environment
-The Speech Processing Subsystem runs on the same MacBook Air and uses Whisper for Turkish speech-to-
-text transcription, pyannote for speaker diarization, and Python processing modules to combine and validate 
-speaker-labeled segments. These components are executed by the background worker and use available local 
-CPU and supported acceleration capabilities. Model sizes and runtime settings will consider the limitations of 
-the 8 GB development environment.
+The Speech Processing Subsystem runs on the same MacBook Air: pyannote diarization locally, Turkish speech-to-text 
+via Groq Whisper API with mlx-whisper fallback, and Python modules to combine and validate speaker-labeled segments. 
+These components are executed by the background worker. Model sizes and runtime settings will consider the 8 GB limit.
 4. Cloud-Based Firebase Services
 Firebase provides externally hosted infrastructure for authentication and persistent storage. Firebase 
 Authentication authenticates provisioned company reviewer accounts. Cloud Firestore stores company 
 information, representatives, questions, metadata, snapshots, transcripts, evaluation results, reviewer 
-decisions, notes, and processing tasks. Cloud Storage stores uploaded audio recordings persistently. The 
+decisions, notes, and processing tasks. Call audio is stored under backend/storage/audio/ on the local machine. The 
 Python backend accesses Firebase through appropriate SDKs and authenticated service interfaces.
 5. External AI Evaluation Service
 The AI Evaluation Subsystem communicates with Gemini API through HTTPS. During background processing, 
@@ -417,16 +415,16 @@ required. The local computer must remain operational for background processing t
 performance will be measured using supported sample recordings while one active task is processed at a time.
 Figure 7 presents the UML Deployment Diagram [5] showing the local development computer, browser 
 execution environment, FastAPI application, background worker, local speech-processing components, 
-Firebase services, and external Gemini API, together with their communication paths. The Whisper ASR and 
-pyannote Diarization artifacts are executed by the background worker within the same Python runtime.
+Firebase services, external Groq Whisper API, and external Gemini API, together with their communication paths. mlx-whisper, 
+pyannote diarization, and local audio files run on the development machine within the background worker process.
 CallLens — System Design Document
 12
 
 
 Figure 7. CallLens Hardware and Software Deployment Diagram
 3.4. Persistent Data Management
-CallLens uses Firebase Cloud Firestore [9] as its NoSQL document database and Firebase Cloud Storage [11] 
-for persistent audio file storage. Firebase Authentication [10] manages reviewer authentication. The data 
+CallLens uses Firebase Cloud Firestore [9] as its NoSQL document database. Call audio is stored on local disk at 
+backend/storage/audio/{companyId}/; Firestore holds protected audioPath references only. Firebase Authentication [10] manages reviewer authentication. The data 
 management design supports company-level isolation, question versioning, evaluation consistency, background 
 task recovery, and permanent call deletion, in accordance with the Requirements Analysis Document (RAD) [1].
 1. Database Structure
@@ -467,12 +465,11 @@ Call reference, processing stage, task state, revision information, and error in
 Database selection. Cloud Firestore was selected instead of a relational database for the following reasons: (a) 
 it is a managed service, so no database server has to be installed or operated on the 8 GB development 
 computer; (b) records and background task states persist independently of the local process, which the restart-
-recovery design requires; (c) it integrates with Firebase Authentication and Cloud Storage, which are already 
-used by the system; and (d) its transactions support the transactional acquisition of the processing slot 
+recovery design requires; (c) it integrates with Firebase Authentication; and (d) its transactions support the transactional acquisition of the processing slot 
 described in Section 3.6. The main trade-off is that Firestore offers no joins or ad hoc aggregation queries. 
 Therefore, representative performance is calculated by the backend from eligible current Final evaluations 
-instead of by database queries. Audio files are large binary objects and are stored in Cloud Storage instead of 
-the database; Firestore retains only their protected references.
+instead of by database queries. Audio files are large binary objects stored on local disk (not in Firestore) to limit 
+Firebase Spark cost; Firestore retains only protected path references.
 Collection structure. Company-specific records are grouped under their associated company identifiers. 
 Question snapshots, transcript segments, evaluations, and notes are stored as subcollections of their 
 corresponding calls. Only the processing task collection is a top-level collection, because the single-active-task 
@@ -491,7 +488,7 @@ association.
 companies/{companyId}/representatives/
 {representativeId}
 Representative
-Representative name; created during upload.
+Representative name and active flag; created or updated on the Representatives screen.
 companies/{companyId}/questions/{questionId}
 EvaluationQuestion
 Stable question identifier with the current version 
@@ -517,7 +514,10 @@ document.
 …/calls/{callId}/evaluations/{evaluationId}
 Evaluation
 Original and current scores and Provisional or 
-Final status for one role revision.
+Final status for one role revision. Optional 
+transcriptCorrections (segmentId, original, 
+corrected, reason) lists AI reading fixes; segment 
+text is unchanged and scoring is unaffected.
 …/evaluations/{evaluationId}/items/{questionId}
 EvaluationItem
 One item per retained question with the AI result 
@@ -525,6 +525,9 @@ and the optional reviewer decision.
 …/calls/{callId}/notes/{noteId}
 GeneralNote
 General call notes.
+…/calls/{callId}/csatVotes/{voteId}
+CsatVote
+Optional public CSAT scores linked by token (see /csat/:token).
 processingTasks/{taskId}
 ProcessingTask
 Application-wide task queue; each task stores its 
@@ -539,8 +542,8 @@ Entity
 Key Fields
 Relationships
 CallRecord
-callId, companyId, representativeId, callDate, audioPath (Cloud 
-Storage reference), processingStatus (e.g., Pending, 
+callId, companyId, representativeId, callDate, audioPath (local 
+disk path under backend/storage/audio/), processingStatus (e.g., Pending, 
 Processing, Role Review, Failed, Deleting, Completed), 
 processingStage, roleRevision, speakerRoles (speaker label to 
 customer, representative, or unresolved), errorCategory, 
@@ -600,8 +603,8 @@ correction removes an existing evaluation. Each evaluation stores original AI re
 decisions. Current effective answers and scores are determined according to the RAD business rules. Only a 
 current eligible Final evaluation contributes to representative performance.
 3. Audio and Transcript Storage
-Uploaded MP3 and WAV recordings are stored in Firebase Cloud Storage. Cloud Firestore retains metadata 
-and protected storage references. Transcripts are stored as speaker-labeled segments containing recognized 
+Uploaded MP3 and WAV recordings are stored on local disk at backend/storage/audio/{companyId}/. Cloud Firestore retains metadata 
+and protected path references. Transcripts are stored as speaker-labeled segments containing recognized 
 text and speaker associations. Speaker-role assignments are maintained separately from transcript text so that 
 role corrections do not require retranscription. Audio files and transcript records are accessible only through 
 authorized operations.
@@ -617,7 +620,7 @@ CallLens — System Design Document
 
 5. Data Access and Encapsulation
 The Python backend provides the application-level interface to persistent data. Dedicated data-access 
-components encapsulate Firestore queries and Cloud Storage operations, separating storage implementation 
+components encapsulate Firestore queries and local audio file operations, separating storage implementation 
 from business rules. For protected operations, the backend derives the company identifier from the 
 authenticated reviewer and checks resource ownership. Client-provided company identifiers are not accepted 
 as authorization evidence. Firebase configuration and protected service credentials provide additional 
@@ -630,7 +633,7 @@ Deleting, prevents normal access, invalidates outstanding tasks and excludes the
 calculations. The system then removes audio, question snapshot, transcript, evaluation, decisions and notes. 
 Incomplete deletion remains inaccessible until removal succeeds. Late results cannot recreate deleted content.
 7. Persistence and Recovery Limitations
-Cloud Firestore and Cloud Storage retain successfully saved records independently of the local process. 
+Cloud Firestore and local audio files retain successfully saved records independently of the local process. 
 Pending tasks remain available after restarts. The prototype does not include automatic retention expiry or 
 application-level backup restoration, as specified in RAD [1]. Persistent storage does not guarantee recovery 
 from every possible data-loss scenario. The design supports secure record handling, consistent evaluation and 
@@ -869,11 +872,11 @@ Coordinates speech processing for a supported recording.
 diarizeSpeakers()
 Identifies speaker-specific segments using pyannote.
 transcribeAudio()
-Converts Turkish speech to text using Whisper.
+Converts Turkish speech to text using Groq Whisper API and/or local mlx-whisper.
 generateTranscript()
 Combines diarization and ASR into speaker-labeled segments.
 validateTranscript()
-Verifies transcript structure and the two-speaker constraint.
+Verifies transcript structure and the two-to-four-speaker-label constraint.
 4.4. AI Evaluation Subsystem Services
 The Gemini integration provides validated results to FastAPI and does not calculate scores or override reviewer 
 decisions.
@@ -908,9 +911,9 @@ Updates records, task states and reviewer decisions.
 manageTaskState()
 Persists and retrieves background task information.
 storeAudio()
-Stores recordings in Cloud Storage.
+Stores recordings on local disk under backend/storage/audio/.
 retrieveAudio()
-Retrieves protected audio for authorized operations.
+Retrieves protected audio for authorized operations via the backend.
 deleteCallData()
 Removes call-associated data and recordings.
 4.6. Interface Coordination

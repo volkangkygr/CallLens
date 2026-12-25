@@ -12,15 +12,21 @@ import {
   attentionItems,
   mismatchText,
   placeUnscoredLast,
+  clampIsoDayToToday,
   rollingRange,
+  todayIsoDay,
   scoreMeterModel,
   scoreThreshold,
   shareOfCount,
   signalLabels,
   signalLayers,
+  csatPublicOrigin,
   speakerRoleName,
   uncertaintyBadgeLabel,
   targetGapSentence,
+  correctionsForSegment,
+  applyTranscriptCorrections,
+  transcriptDisplayParts,
 } from "./present.js";
 
 test("ScoreMeter null puanda çubuk çizmez ve 0 yazmaz", () => {
@@ -103,7 +109,28 @@ test("belirsizlik kodu rozet metnini üretir", () => {
   assert.equal(uncertaintyBadgeLabel("evidence_invalid"), "");
 });
 
+test("CSAT QR kökü localhost yerine dış adresi kullanır", () => {
+  assert.equal(
+    csatPublicOrigin("https://demo.trycloudflare.com/", "http://127.0.0.1:5173"),
+    "https://demo.trycloudflare.com",
+  );
+  assert.equal(csatPublicOrigin("", "http://127.0.0.1:5173"), "");
+  assert.equal(csatPublicOrigin("", "https://demo.trycloudflare.com"), "https://demo.trycloudflare.com");
+  assert.equal(
+    csatPublicOrigin("https://eski.trycloudflare.com", "https://yeni.trycloudflare.com/"),
+    "https://yeni.trycloudflare.com",
+  );
+});
+
 test("konuşma özeti ham etiketi çözümlenmiş role çevirir", () => {
+  const singleCustomerLabels = ["SPEAKER_00", "SPEAKER_01"];
+  const singleCustomerRoles = {
+    SPEAKER_00: "Customer",
+    SPEAKER_01: "Representative",
+  };
+  assert.equal(speakerRoleName("SPEAKER_01", singleCustomerRoles, singleCustomerLabels), "Temsilci");
+  assert.equal(speakerRoleName("SPEAKER_00", singleCustomerRoles, singleCustomerLabels), "Müşteri");
+
   const labels = ["SPEAKER_00", "SPEAKER_01", "SPEAKER_02"];
   const roles = {
     SPEAKER_00: "Customer",
@@ -138,6 +165,13 @@ test("dönem kısayolu bugünü dahil eder", () => {
     from: "2026-01-31",
     to: "2026-03-01",
   });
+});
+
+test("gelecek ISO günü bugüne kısıtlanır", () => {
+  const today = todayIsoDay();
+  assert.equal(clampIsoDayToToday("2099-12-31"), today);
+  assert.equal(clampIsoDayToToday("1999-01-01"), "1999-01-01");
+  assert.equal(clampIsoDayToToday(""), "");
 });
 
 test("temsilci listesi aktifleri üste alır ve ad ile sicili arar", () => {
@@ -252,4 +286,22 @@ test("puanı olmayan temsilci listenin sonunda kalır", () => {
   assert.equal(knockoutCount([]), null);
   assert.equal(knockoutCount([{ knockoutFailed: true, processingStatus: "Completed", callDate: "2026-01-02" }], { dateFrom: "2026-01-01" }), 1);
   assert.equal(knockoutCount([{ knockoutFailed: true, processingStatus: "Deleting" }]), 0);
+});
+
+test("transkript düzeltmeleri segmente göre filtrelenir ve metne uygulanır", () => {
+  const rows = [
+    { segmentId: "SEG-1", original: "faizsiz iyade", corrected: "faizsiz iade", reason: "Finans bağlamı" },
+    { segmentId: "SEG-2", original: "iptal", corrected: "iptali", reason: "" },
+  ];
+  assert.equal(correctionsForSegment(rows, "SEG-1").length, 1);
+  const text = "Müşteri faizsiz iyade talep etti.";
+  assert.equal(
+    applyTranscriptCorrections(text, correctionsForSegment(rows, "SEG-1")),
+    "Müşteri faizsiz iade talep etti.",
+  );
+  const parts = transcriptDisplayParts(text, correctionsForSegment(rows, "SEG-1"), "original");
+  assert.equal(parts.length, 3);
+  assert.equal(parts[1].type, "correction");
+  assert.equal(parts[1].corrected, "faizsiz iade");
+  assert.equal(applyTranscriptCorrections(text, [{ segmentId: "SEG-1", original: "olmayan", corrected: "x" }]), text);
 });

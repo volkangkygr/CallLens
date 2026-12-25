@@ -8,15 +8,7 @@ export default function MotionIconButton({ className = "", children, ...props })
     <motion.button
       type="button"
       className={className}
-      whileHover={
-        reduced
-          ? undefined
-          : {
-              scale: 1.06,
-              boxShadow: "0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent)",
-            }
-      }
-      whileTap={reduced ? undefined : { scale: 0.94 }}
+      whileTap={reduced ? undefined : { opacity: 0.72 }}
       transition={springTap}
       {...props}
     >

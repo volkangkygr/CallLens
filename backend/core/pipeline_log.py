@@ -1,9 +1,34 @@
 import logging
 import re
+from datetime import datetime
 
 logger = logging.getLogger("uvicorn.error")
 
 _GEMINI_FIELD_SAFE = re.compile(r"[^0-9A-Za-z_.:+-]+")
+
+
+def _local_time_prefix() -> str:
+    return datetime.now().astimezone().strftime("[%H:%M:%S]")
+
+
+def format_duration_s(duration_ms: int) -> str:
+    return f"{duration_ms / 1000:.1f}s"
+
+
+def _emit_pipeline_log(parts: list[str]) -> None:
+    logger.info(f"{_local_time_prefix()} {' '.join(parts)}")
+
+
+def _append_duration(parts: list[str], duration_ms: int) -> None:
+    parts.append(f"durationMs={duration_ms}")
+    parts.append(f"duration={format_duration_s(duration_ms)}")
+
+
+def log_call_upload(call_id: str, *, batch: bool = False) -> None:
+    parts = [f"callId={call_id}", "stage=upload", "event=accepted"]
+    if batch:
+        parts.append("via=batch")
+    _emit_pipeline_log(parts)
 
 
 def log_stage(
@@ -22,12 +47,13 @@ def log_stage(
     groq_429: int | None = None,
     fallback_mlx: str | None = None,
     mlx_patch_count: int | None = None,
+    total_e2e_s: float | None = None,
 ) -> None:
     parts = [f"callId={call_id}", f"stage={stage}", f"event={event}"]
     if task_id:
         parts.append(f"taskId={task_id}")
     if duration_ms is not None:
-        parts.append(f"durationMs={duration_ms}")
+        _append_duration(parts, duration_ms)
     if confirmed_role_map in {"present", "absent"}:
         parts.append(f"confirmedRoleMap={confirmed_role_map}")
     if error_category:
@@ -48,7 +74,9 @@ def log_stage(
         parts.append(f"fallback_mlx={fallback_mlx}")
     if mlx_patch_count is not None:
         parts.append(f"mlx_patch_count={mlx_patch_count}")
-    logger.info(" ".join(parts))
+    if stage == "completed" and event == "end" and total_e2e_s is not None and total_e2e_s >= 0:
+        parts.append(f"total_e2e={total_e2e_s:.1f}s")
+    _emit_pipeline_log(parts)
 
 
 _API_KEY_SHAPE = re.compile(r"AIza[0-9A-Za-z\-_]{8,}")

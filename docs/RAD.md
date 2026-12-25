@@ -34,9 +34,10 @@ beneficiaries, and the possible adverse effects are given in Section 3.3 (Other 
 The scope of the prototype is defined by the following lists. Anything that is not listed as within scope is outside the scope of this
 project.
 Within the scope of the project
-Supported input: one individually uploaded Turkish customer service recording at a time, in MP3 or WAV format, with
-exactly two speakers (one customer and one representative) and a duration of up to ten minutes. The representative
-information and the call date are entered together with the recording.
+Supported input: Turkish customer service recordings in MP3 or WAV format, with two to four speaker labels, exactly
+one Representative role after assignment, and a duration of up to ten minutes per recording. The reviewer may submit
+multiple supported files in one upload action; each accepted file becomes its own call and is processed under the
+single active-task rule. Representative and call date are entered together with the recording.
 Access and data isolation: email/password sign-in and sign-out for accounts provisioned by the project team; company-
 specific reviewer access. Each reviewer account belongs to exactly one company, and all reviewers of a company have the
 same application permissions. Recordings, transcripts, questions, results, decisions, notes, and performance information of
@@ -49,16 +50,18 @@ Processing: background processing of accepted calls with speaker diarization, Tu
 reviewer correction of the customer/representative roles, and automatic Yes/No evaluation with an explanation, supporting
 evidence, and an uncertainty flag. One processing task is active across the application at a time; additional accepted tasks
 wait. A failed task can be retried from the saved call.
-Review: provisional and final scores; reviewer confirmation or correction of answers (the original AI answer is always
-preserved); general call notes; representative performance charts.
+Review: provisional and final scores (BR-03); reviewer confirmation or correction of answers (the original AI answer is always
+preserved); optional knockout flags on questions and supplementary AI signals (sentiment, escalation risk, knockout failure) for
+dashboard review without altering BR-03 scoring; general call notes; representative performance charts.
 Data management: persistent storage of all records and call deletion with removal of all associated content.
 Role change rule: changing the speaker roles removes the previous evaluation and all associated answer decisions and
 triggers reevaluation with the retained questions. The audio, the transcript text, and the general notes remain.
 Outside the scope of the project
-Live call monitoring; batch uploads; multilingual processing; recordings with more than two speakers; a mobile-specific
-interface; sentiment analysis; CRM integration; model training; direct transcript editing; deletion of evaluation questions;
-employment or disciplinary decision-making; a public third-party API; public self-registration; an end-user company/account
-administration module and a separate representative administration module; differentiated reviewer permission levels; automatic
+Live call monitoring; multilingual processing; recordings with more than four speakers; a mobile-specific
+interface; standalone sentiment-analysis products; CRM integration; model training; direct transcript editing; deletion of evaluation questions;
+employment or disciplinary decision-making; a public third-party API (except the token-limited customer satisfaction page at
+/csat/:token for optional CSAT votes); public self-registration; an end-user company/account
+administration module; differentiated reviewer permission levels; automatic
 retention expiry; and an application-level backup restoration feature. CallLens supports reviewer judgment; it does not guarantee
 error-free results and is not certified for legal or production use.
 Decisions deferred to design
@@ -170,8 +173,8 @@ External Speech-
 Processing Service
 Secondary actor
 (system)
-Receives the audio and returns speaker-labeled Turkish transcript segments (UC-
-04).
+Runs diarization and transcription (Groq Whisper API with local mlx-whisper fallback, local pyannote) and returns
+speaker-labeled Turkish transcript segments (UC-04).
 External Language-Model
 Service
 Secondary actor
@@ -205,17 +208,17 @@ the following interacting components, which satisfy the course's complex-system 
 components) [1]:
 Web services: a backend web service that authenticates reviewers, enforces company authorization, coordinates background
 processing, and applies the scoring and performance rules.
-API integration: the backend consumes an external speech-processing service and an external language-model service
-through their APIs.
+API integration: the backend consumes external speech APIs (Groq OpenAI-compatible Whisper) with local mlx-whisper
+fallback and local pyannote diarization, and an external language-model service through their APIs.
 Machine learning subsystems: speaker diarization, speech recognition, and the language model are ready-made machine-
 learning components used for transcription, role interpretation, and question-based evaluation. Model training is outside the
 scope.
 Database integration: a persistent store retains companies, accounts, questions, calls, transcripts, evaluations, decisions, and
-notes, and a persistent file store retains the audio.
+notes; call audio is retained on the development machine under backend/storage/audio/ (see SDD) to limit Firebase Spark cost.
 The components interact as follows. The web interface sends the reviewer's requests to the backend web service. The backend
 validates each request and the reviewer's company, stores the accepted call, audio, and question snapshot in persistent storage,
-and places the call in a background queue. The background task sends the audio to the speech-processing service through its API
-and stores the returned transcript. It then sends the transcript, the established roles, and the retained questions to the language-
+and places the call in a background queue. The background task runs diarization and transcription (Groq Whisper API and/or local
+mlx-whisper, with local pyannote) and stores the returned transcript. It then sends the transcript, the established roles, and the retained questions to the language-
 model service and validates and stores the returned results. The backend calculates the scores and serves the stored results to the
 interface. Service products, frameworks, and the storage technology remain design decisions to be documented in the SDD.
 Elicitation and analysis outcomes. The requirements were derived from four sources: the manual review problem and its
@@ -248,7 +251,8 @@ UC-10
 FR-03 Question
 management
 Reviewers shall add and edit company-specific, positively worded Yes/No questions. Yes shall
-represent successful behavior, and all questions shall have equal weight.
+represent successful behavior, and all questions shall have equal weight. An optional knockout flag may mark
+critical criteria for review signals; it does not change BR-03 score calculation.
 UC-03
 FR-04 Question
 retention
@@ -267,19 +271,21 @@ Page 5
 FR-05
 Individual
 upload
-The system shall accept one supported MP3 or WAV recording at a time, together with representative
-information and a call date, and shall validate the input before any external processing. Each call shall
-reference one representative who is identified by a stable identifier within the company; names alone shall
-not determine identity. During upload, the reviewer shall select an existing company representative or enter
-an identifier and name for a new one. If the identifier already exists in that company, the existing
-representative shall be used. Identical identifiers in different companies shall not link their records.
+The system shall accept supported MP3 or WAV recordings together with an active company representative and
+a call date, and shall validate the input before any external processing. A submission may include multiple
+files; each accepted file becomes one call. Each call shall reference one representative identified by a stable
+company-specific identifier; names alone shall not determine identity. During upload, the reviewer shall select
+an active representative provisioned on the Representatives screen. Identical identifiers in different companies
+shall not link their records.
 UC-04
 FR-06
 Speech
 processing
-The system shall obtain speaker-labeled Turkish transcript segments for supported two-speaker recordings
-and retain the recording and the transcript for review. If the returned segments do not contain exactly two
-speaker labels, the system shall not evaluate the call and shall report the call as failed with an explanation.
+The system shall obtain speaker-labeled Turkish transcript segments for supported recordings with two to four
+distinct speaker labels and retain the recording and the transcript for review. If the returned segments contain
+fewer than two or more than four speaker labels, the system shall not evaluate the call and shall report the call
+as failed with an explanation. Evaluation proceeds only when roles assign exactly one Representative and the
+remaining labeled speakers are Customers.
 UC-04
 FR-07
 Speaker
@@ -508,16 +514,16 @@ POST-4. For rejected input, no call is saved and no external processing is reque
 Normal Flow:
 4.0 Upload and evaluate a single call
 1. The reviewer selects Upload Call.
-2. CallLens displays the upload form with the recording limits, the selector of existing company representatives,
-the fields for a new representative identifier and name, and a call date field.
-3. The reviewer selects a recording, selects an existing representative or enters a new identifier and name, enters
-the call date, and submits the form. (see 4.0.E1)
+2. CallLens displays the upload form with the recording limits, multi-file selection, the selector of active company
+representatives (managed on the Representatives screen), and a call date field.
+3. The reviewer selects one or more recordings, selects an active representative, enters the call date, and submits
+the form. (see 4.0.E1)
 4. CallLens validates the input, resolves the representative within the authenticated company, saves the call and
 the recording together with the retained question set, queues the processing, acknowledges the acceptance
 immediately, and displays the call detail with its Pending or ongoing status. It does not keep the request open until
 the evaluation finishes.
-5. When the application-wide processing slot is available (see 4.1), CallLens sends the recording to the External
-Speech-Processing Service, which returns speaker-labeled Turkish transcript segments. (see 4.0.E2)
+5. When the application-wide processing slot is available (see 4.1), CallLens runs the speech-processing pipeline,
+which returns speaker-labeled Turkish transcript segments. (see 4.0.E2)
 6. CallLens validates and saves the transcript and establishes the speaker roles. (see 4.2)
 7. CallLens sends the transcript, the roles, and the retained questions to the External Language-Model Service,
 which returns an answer, an explanation, and evidence for each question. (see 4.0.E2)
@@ -888,8 +894,8 @@ does not proceed with assumed roles. No previous evaluation or answer decision i
 CallLens reuses the transcript and presents the validated evaluation when the processing succeeds.
 3.3. Nonfunctional Requirements
 The following requirements define the quality attributes and constraints of CallLens that are relevant to a system of this kind.
-They apply to the supported prototype scope: Turkish two-speaker customer service recordings of up to ten minutes, uploaded
-individually in MP3 or WAV format. Programmatic external interfaces are considered, but there is no requirement for a public
+They apply to the supported prototype scope: Turkish customer service recordings with two to four speaker labels, up to ten minutes
+each, in MP3 or WAV format (multiple files per upload submission allowed). Programmatic external interfaces are considered, but there is no requirement for a public
 API. Numerical values marked as "initial target" are planning values that are confirmed or revised after service selection and
 measurement; any revision is documented in the SDD and the final project documentation.
 Usability
@@ -1096,9 +1102,9 @@ Figure 6 summarizes the processing, review, correction, retry, and safe-deletion
 Figure 6. Call lifecycle state machine.
 3.4.4. User Interface—Navigational Paths and Screen Mock-ups
 The interface targets desktop browsers and uses Turkish labels, instructions, and error messages. Common navigation connects
-the company calls, the evaluation questions, the representative performance, and sign-out. The company of a user is determined
-from the authenticated account; there is no company switching, no account administration, and no separate representative
-administration module.
+the company calls, upload, the Representatives screen (active representative records), the evaluation questions, the
+representative performance, and sign-out. The company of a user is determined from the authenticated account; there is no
+company switching and no account administration.
 The navigation model and the screen mock-ups below cover the reviewer workflows and their principal processing, review,
 failure, and empty states. They are static requirements illustrations, not screenshots of a completed application. Record identifiers,
 names, dates, durations, question texts, and scores are illustrative. Different figures may show successive states of the same call;
@@ -1117,9 +1123,10 @@ hidden; a valid sign-in opens the call list of the account's company.
 Figure 8. Sign in with invalid credentials.
 Figure 9 shows the shared menu, the individual upload entry, and the call detail actions. The states Pending, Processing, Role
 Review, Provisional, Final, and Failed are visually distinct, and a missing score is not shown as zero.
-Figure 10 shows the upload form with an AAC rejection (SC-07). The supported input is one Turkish MP3/WAV recording with
-two speakers and a duration of up to ten minutes. The new-representative fields are visible in this example; selecting an existing
-representative uses a company-specific selector. No rejected submission is saved or sent for external processing.
+Figure 10 shows the upload form with an AAC rejection (SC-07). The supported input is Turkish MP3/WAV with two to four
+speaker labels (one Representative after assignment) and a duration of up to ten minutes per file; multiple files may be queued in
+one submission. The reviewer selects an active representative from the company list. No rejected submission is saved or sent for
+external processing.
 CallLens RAD Document
 Page 21
 

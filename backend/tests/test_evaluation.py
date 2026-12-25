@@ -3,7 +3,13 @@ import unittest
 from unittest.mock import patch
 
 from repositories.tasks import TaskWork
-from schemas.evaluation import EvidenceQuote, ModelEvaluation, QuestionResult, SpeakerRoleAssignment
+from schemas.evaluation import (
+    EvidenceQuote,
+    ModelEvaluation,
+    QuestionResult,
+    SpeakerRoleAssignment,
+    TranscriptCorrection,
+)
 from services.scoring import ScoredItem, current_score, evaluation_status, original_score
 from pydantic import ValidationError
 
@@ -936,9 +942,14 @@ class ModelOutputTests(unittest.TestCase):
             "tam bir Representative ve en az bir Customer",
             prompt,
         )
-        self.assertIn("Transkript ASR çıktısıdır", build_prompt(SEGMENTS, QUESTIONS))
-        self.assertIn("Yes yanıtında en az bir gerçek segmentId zorunludur", build_prompt(SEGMENTS, QUESTIONS))
-        self.assertIn("Yokluk kaynaklı No", build_prompt(SEGMENTS, QUESTIONS))
+        prompt_rules = build_prompt(SEGMENTS, QUESTIONS)
+        self.assertIn("Transkript ASR çıktısıdır", prompt_rules)
+        self.assertIn("Yes yanıtında en az bir gerçek segmentId zorunludur", prompt_rules)
+        self.assertIn("Yokluk kaynaklı No", prompt_rules)
+        self.assertIn("Yalnızca Representative etiketli segmentlerdeki davranışları puanla", prompt_rules)
+        self.assertIn("temsilcinin kendi adını söylemesi kanıt sayılmaz", prompt_rules)
+        self.assertIn("alıntıda geçmeyen bilgiyi yazma", prompt_rules)
+        self.assertNotIn("transcriptCorrections", prompt_rules)
         work = TaskWork(
             task_id="task-c007",
             company_id="sirket-a",
@@ -964,6 +975,42 @@ class ModelOutputTests(unittest.TestCase):
         request.assert_called_once()
         fail.assert_not_called()
         save.assert_called_once()
+
+    def test_transcript_corrections_sanitized_on_assess(self):
+        payload = model([("S-001", "Yes")])
+        payload.transcriptCorrections = [
+            TranscriptCorrection(
+                segmentId="SEG-002",
+                original="kontrol",
+                corrected="kontrol et",
+                reason="Bağlamda inceleme istendi.",
+            ),
+            TranscriptCorrection(
+                segmentId="SEG-404",
+                original="olmayan",
+                corrected="metin",
+                reason="",
+            ),
+        ]
+        assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        self.assertEqual(assessment.kind, "ready")
+        corrections = assessment.evaluation.transcript_corrections
+        self.assertEqual(len(corrections), 1)
+        self.assertEqual(corrections[0].segment_id, "SEG-002")
+        self.assertEqual(corrections[0].corrected, "kontrol et")
+
+    def test_invalid_transcript_correction_span_dropped(self):
+        payload = model([("S-001", "Yes")])
+        payload.transcriptCorrections = [
+            TranscriptCorrection(
+                segmentId="SEG-002",
+                original="olmayan kelime",
+                corrected="düzeltme",
+                reason="",
+            )
+        ]
+        assessment = assess_model_output(payload, SEGMENTS, [QUESTIONS[0]])
+        self.assertEqual(assessment.evaluation.transcript_corrections, ())
 
     def test_invalid_segment_id_on_single_question_still_completes(self):
         bad = model([(f"S-00{index}", "Yes") for index in range(1, 6)])

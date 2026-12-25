@@ -8,6 +8,13 @@ class EvidenceResponse(BaseModel):
     quote: str
 
 
+class TranscriptCorrectionResponse(BaseModel):
+    segmentId: str
+    original: str
+    corrected: str
+    reason: str = ""
+
+
 class SegmentResponse(BaseModel):
     segmentId: str
     order: int
@@ -92,6 +99,7 @@ class CallDetailResponse(BaseModel):
     speakerShares: list[SpeakerShareResponse] | None = None
     csatComments: list[str] = []
     segments: list[SegmentResponse]
+    transcriptCorrections: list[TranscriptCorrectionResponse] = []
     questions: list[QuestionSnapshotResponse]
     items: list[EvaluationItemResponse]
     notes: list[NoteResponse]

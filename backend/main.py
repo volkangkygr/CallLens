@@ -12,11 +12,14 @@ from api.performance import router as performance_router
 from api.public_csat import router as public_csat_router
 from api.questions import router as questions_router
 from api.representatives import router as representatives_router
+from core.access_log import install_quiet_polling_access_log
 from core.config import ensure_audio_dir, settings
 from core.firebase import init_firebase_for_startup
 from workers.loop import run_worker
 
 logger = logging.getLogger("uvicorn.error")
+
+install_quiet_polling_access_log()
 
 
 @asynccontextmanager

@@ -1,1 +1,0 @@
-export { CallLensLogo, LogoMark, LogoWordmark } from "./CallLensLogo";

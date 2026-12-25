@@ -1,14 +1,8 @@
 import { NavLink } from "react-router-dom";
 
-export default function ShellNavLink({ to, end, title, label, icon: Icon, queueCount = 0, registerRef }) {
+export default function ShellNavLink({ to, end, title, label, icon: Icon, queueCount = 0 }) {
   return (
-    <NavLink
-      to={to}
-      end={end}
-      title={title}
-      ref={(element) => registerRef(to, element)}
-      className="nav-link-slot"
-    >
+    <NavLink to={to} end={end} title={title} className="nav-link-slot">
       {({ isActive }) => (
         <span className={`nav-link${isActive ? " is-active" : ""}`}>
           <span className="nav-link-icon" aria-hidden="true">

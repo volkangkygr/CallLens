@@ -104,10 +104,8 @@ export function ManualDot({ call }) {
     return null;
   }
   return (
-    <span
-      className="inline-block size-1.5 rounded-full bg-muted"
-      title="Manuel düzenlendi"
-      aria-label="Manuel düzenlendi"
-    />
+    <span className="inline-flex rounded-full border border-line px-2 py-0.5 text-xs text-muted" title="Manuel düzenlendi">
+      Düzeltildi
+    </span>
   );
 }

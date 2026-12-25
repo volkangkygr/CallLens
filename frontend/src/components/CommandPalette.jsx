@@ -94,13 +94,13 @@ export default function CommandPalette({ open, onClose }) {
                   role="option"
                   aria-selected={index === activeIndex}
                   className={`flex w-full items-baseline justify-between px-4 py-2 text-left text-sm ${
-                    index === activeIndex ? "bg-accent text-accent-ink" : "text-ink"
+                    index === activeIndex ? "bg-raised text-ink" : "text-ink"
                   }`}
                   onMouseEnter={() => setActive(index)}
                   onClick={() => choose(item)}
                 >
                   <span>{item.label}</span>
-                  {item.hint ? <span className={index === activeIndex ? "text-accent-ink" : "text-muted"}>{item.hint}</span> : null}
+                  {item.hint ? <span className="text-muted">{item.hint}</span> : null}
                 </button>
               </li>
             ))
