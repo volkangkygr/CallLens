@@ -96,7 +96,7 @@ Source PNG sets under `docs/screenshots/` are gitignored; only the PDF exports a
 ## Developers
 
 - **Volkan Gökaygur**
-- **Erhan**
+- **Erhan Yılgın**
 
 Işık University — Faculty of Engineering, Computer Engineering (COMP4912).
 
