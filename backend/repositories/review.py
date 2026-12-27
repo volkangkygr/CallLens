@@ -90,6 +90,7 @@ def load_call_detail(company_id: str, call_id: str) -> dict | None:
             else _optional_text(call.get("csatUpdatedAt")),
         ),
         "segments": _load_segments(call_ref),
+        "transcriptCorrections": evaluation.get("transcriptCorrections") or [],
         "questions": _load_questions(call_ref),
         "items": evaluation["items"],
         "notes": notes,
@@ -485,10 +486,10 @@ def _load_evaluation(call_ref, revision: int) -> dict:
     evaluation_ref = call_ref.collection("evaluations").document(evaluation_id_for(revision))
     snapshot = evaluation_ref.get()
     if not snapshot.exists:
-        return {"exists": False, "originalScore": None, "items": []}
+        return {"exists": False, "originalScore": None, "items": [], "transcriptCorrections": []}
     data = snapshot.to_dict() or {}
     if data.get("roleRevision") != revision:
-        return {"exists": False, "originalScore": None, "items": []}
+        return {"exists": False, "originalScore": None, "items": [], "transcriptCorrections": []}
     questions = {
         item["questionId"]: item
         for item in _load_questions(call_ref)
@@ -539,7 +540,36 @@ def _load_evaluation(call_ref, revision: int) -> dict:
         "exists": True,
         "originalScore": _score(data.get("originalScore")),
         "items": items,
+        "transcriptCorrections": _transcript_corrections(data.get("transcriptCorrections")),
     }
+
+
+def _transcript_corrections(value: object) -> list[dict]:
+    if not isinstance(value, list):
+        return []
+    kept: list[dict] = []
+    for entry in value:
+        if not isinstance(entry, dict):
+            continue
+        segment_id = entry.get("segmentId")
+        original = entry.get("original")
+        corrected = entry.get("corrected")
+        if not isinstance(segment_id, str) or not segment_id.strip():
+            continue
+        if not isinstance(original, str) or not original.strip():
+            continue
+        if not isinstance(corrected, str) or not corrected.strip():
+            continue
+        reason = entry.get("reason")
+        kept.append(
+            {
+                "segmentId": segment_id.strip(),
+                "original": original.strip(),
+                "corrected": corrected.strip(),
+                "reason": reason.strip() if isinstance(reason, str) and reason.strip() else "",
+            }
+        )
+    return kept
 
 
 def _load_segments(call_ref) -> list[dict]:

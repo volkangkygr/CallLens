@@ -1,9 +1,11 @@
 import logging
 import time
+from datetime import datetime, timezone
 from typing import NamedTuple
 
 from core.config import settings
 from core.pipeline_log import log_stage
+from repositories.calls import get_call_accepted_at
 from repositories.evaluations import (
     complete_role_review,
     fail_evaluation,
@@ -11,6 +13,7 @@ from repositories.evaluations import (
     save_completed_evaluation,
 )
 from repositories.tasks import TaskWork
+from services.processing_time import processing_durations
 from workers.evaluation import (
     EvaluationRejected,
     assess_model_output,
@@ -20,6 +23,7 @@ from workers.evaluation import (
     normalize_questions,
     normalize_segments,
     request_model_evaluation,
+    request_transcript_corrections,
 )
 
 logger = logging.getLogger(__name__)
@@ -87,7 +91,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
     for corrective in (False, True):
         try:
             if corrective:
-                model_output = request_model_evaluation(
+                eval_result = request_model_evaluation(
                     segments,
                     questions,
                     api_key,
@@ -97,7 +101,7 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
                     call_id=work.call_id,
                 )
             else:
-                model_output = request_model_evaluation(
+                eval_result = request_model_evaluation(
                     segments,
                     questions,
                     api_key,
@@ -106,10 +110,12 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
                     call_id=work.call_id,
                 )
             assessment = assess_model_output(
-                model_output,
+                eval_result.output,
                 segments,
                 questions,
                 locked_roles,
+                evaluation_model=eval_result.model,
+                evaluation_fallback_used=eval_result.evaluation_fallback_used,
             )
             rejected = None
             break
@@ -136,8 +142,17 @@ def _run_evaluation(work: TaskWork) -> _Outcome:
     if assessment.kind == "role_review" or assessment.evaluation is None:
         _role_review(work, raw_segments)
         return _Outcome("role_unresolved")
+    prepared = assessment.evaluation
+    supplemental = request_transcript_corrections(
+        segments,
+        api_key,
+        model,
+        work.call_id,
+    )
+    if supplemental:
+        prepared = prepared._replace(transcript_corrections=supplemental)
     try:
-        saved = save_completed_evaluation(work, assessment.evaluation, raw_segments)
+        saved = save_completed_evaluation(work, prepared, raw_segments)
     except Exception as error:
         return _fail(work, "evaluation_failed", "evaluation", error)
     if not saved:
@@ -208,6 +223,15 @@ def _finish(work: TaskWork, started: float, outcome: _Outcome) -> None:
     stage = "failed" if outcome.category else "completed"
     error_type = outcome.error_type if outcome.category == "evaluation_failed" else None
     error_detail = outcome.error_detail if outcome.category == "evaluation_failed" else None
+    total_e2e_s: float | None = None
+    if stage == "completed":
+        accepted = get_call_accepted_at(work.company_id, work.call_id)
+        durations = processing_durations(
+            accepted if isinstance(accepted, datetime) else None,
+            None,
+            datetime.now(timezone.utc),
+        )
+        total_e2e_s = durations.get("endToEndSeconds")
     log_stage(
         work.call_id,
         stage,
@@ -217,6 +241,7 @@ def _finish(work: TaskWork, started: float, outcome: _Outcome) -> None:
         error_category=outcome.category,
         error_type=error_type,
         error_detail=error_detail,
+        total_e2e_s=total_e2e_s,
     )
 
 

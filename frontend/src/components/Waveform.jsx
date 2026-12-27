@@ -22,36 +22,45 @@ function peaksFromBuffer(buffer) {
   return next.map((value) => Math.max(0.06, value / max));
 }
 
-export default function Waveform({ src, progress = 0, onSeek }) {
+export default function Waveform({ src, audioData, progress = 0, onSeek }) {
   const [peaks, setPeaks] = useState(null);
 
   useEffect(() => {
-    if (!src) {
+    if (!audioData && !src) {
       return undefined;
     }
     let cancelled = false;
     const context = new AudioContext();
     setPeaks(null);
-    fetch(src)
-      .then((response) => response.arrayBuffer())
-      .then((bytes) => context.decodeAudioData(bytes))
-      .then((buffer) => {
+
+    async function decode() {
+      try {
+        let bytes = audioData;
+        if (!bytes && src) {
+          const response = await fetch(src);
+          bytes = await response.arrayBuffer();
+        }
+        if (!bytes || cancelled) {
+          return;
+        }
+        const buffer = await context.decodeAudioData(bytes.slice(0));
         if (!cancelled) {
           setPeaks(peaksFromBuffer(buffer));
         }
-      })
-      .catch(() => {
+      } catch {
         if (!cancelled) {
           setPeaks(null);
         }
-      })
-      .finally(() => {
+      } finally {
         context.close().catch(() => {});
-      });
+      }
+    }
+
+    decode();
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [src, audioData]);
 
   function seek(event) {
     if (!onSeek) {

@@ -340,6 +340,26 @@ def summary_payload(call_id: str, data: dict) -> dict | None:
     }
 
 
+def get_call_accepted_at(company_id: str, call_id: str) -> datetime | None:
+    database = get_firestore()
+    document = (
+        database.collection("companies")
+        .document(company_id)
+        .collection("calls")
+        .document(call_id)
+        .get()
+    )
+    if not document.exists:
+        return None
+    data = document.to_dict() or {}
+    if data.get("companyId") != company_id:
+        return None
+    accepted = data.get("createdAt")
+    if isinstance(accepted, datetime):
+        return accepted
+    return None
+
+
 def get_call_record(company_id: str, call_id: str) -> dict[str, str] | None:
     database = get_firestore()
     document = (

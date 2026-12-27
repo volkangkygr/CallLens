@@ -1,10 +1,20 @@
+import logging
 import re
 import time
 from typing import NamedTuple
 
+logger = logging.getLogger("uvicorn.error")
+
 from pydantic import Field, ValidationError
 
-from schemas.evaluation import ModelEvaluation, PreparedEvaluation, PreparedItem, QuestionResult
+from schemas.evaluation import (
+    ModelEvaluation,
+    PreparedEvaluation,
+    PreparedItem,
+    PreparedTranscriptCorrection,
+    QuestionResult,
+    TranscriptCorrectionsOutput,
+)
 from core.config import GEMINI_MODEL_FALLBACKS, GEMINI_THINKING_LEVEL, settings
 from core.pipeline_log import log_gemini_attempt, log_stage
 from services.address_conflict import apply_address_conflicts
@@ -19,6 +29,9 @@ from services.scoring import (
 )
 
 _COMPACT_QUESTION_COUNT = 6
+_MAX_TRANSCRIPT_CORRECTIONS = 15
+_MAX_TRANSCRIPT_CORRECTION_REASON = 120
+_MAX_TRANSCRIPT_CORRECTED_LEN = 80
 _DEFAULT_TIMEOUT_SECONDS = 120
 _RETRY_ATTEMPTS = 3
 _RETRY_INITIAL_DELAY_SECONDS = 0.5
@@ -65,6 +78,33 @@ class Assessment(NamedTuple):
     evaluation: PreparedEvaluation | None
 
 
+class EvaluationResult(NamedTuple):
+    output: ModelEvaluation
+    model: str
+    evaluation_fallback_used: bool = False
+
+
+class GeminiJsonResult(NamedTuple):
+    value: object
+    model: str
+
+
+def _budget_expired(budget_started: float | None, budget_seconds: int | None) -> bool:
+    if budget_started is None or budget_seconds is None or budget_seconds <= 0:
+        return False
+    return (time.perf_counter() - budget_started) >= float(budget_seconds)
+
+
+def _ensure_gemini_budget(
+    budget_started: float | None,
+    budget_seconds: int | None,
+    *,
+    budget_error_category: str,
+) -> None:
+    if _budget_expired(budget_started, budget_seconds):
+        raise EvaluationRejected(budget_error_category, "GeminiBudget", "timeout")
+
+
 def build_prompt(
     segments: list[dict],
     questions: list[dict],
@@ -86,11 +126,30 @@ def build_prompt(
         [
             "Her soruyu temsilcinin davranışına göre Yes, No veya Unresolved yanıtla.",
             (
+                "Yalnızca Representative etiketli segmentlerdeki davranışları puanla; "
+                "Customer segmentlerindeki küfür, hakaret, öfke veya kaba ifadeleri "
+                "asla temsilcinin aleyhine (No) sayma."
+            ),
+            (
+                "Temsilcinin hemen fark edip düzelttiği veya özür dilediği basit dil sürçmelerini "
+                "(yanlış kelime/ürün adı vb.) tek başına saygısızlık veya profesyonellik dışı sayma."
+            ),
+            (
+                'Bir kriter "müşteriyi adıyla selamlama/hitap" istiyorsa, temsilcinin kendi adını '
+                "söylemesi kanıt sayılmaz; müşterinin adının öğrenildikten sonra kullanıldığı segmenti "
+                "veya yokluğunu esas al."
+            ),
+            (
                 "explanation tek Türkçe cümle olsun, "
-                f"en fazla {word_limit} kelime içersin, kanıta dayansın ve alıntıyı tekrar etmesin."
+                f"en fazla {word_limit} kelime içersin, kanıta dayansın ve alıntıyı tekrar etmesin; "
+                "alıntıda geçmeyen bilgiyi yazma (ör. müşteri numarası yerine kimlik numarası)."
             ),
             "reviewReason Türkçe olsun.",
             "evidence.quote, ilgili segment metninin birebir alt dizisi olsun.",
+            (
+                "Kriterdeki eylem ile seçtiğin evidence.quote birebir örtüşsün; sorunun kendisini değil, "
+                "temsilcinin kriteri karşılayan veya ihlal eden somut ifadesini alıntıla."
+            ),
             "Yes yanıtında en az bir gerçek segmentId zorunludur; geçerli kanıt olmadan Yes verme.",
             (
                 "Yokluk kaynaklı No (yapmadı, sormadı, sunmadı) için görüşmenin ilgili kısmındaki "
@@ -104,6 +163,8 @@ def build_prompt(
             "Transkript ASR çıktısıdır; özel isim ve telaffuzlarda yazım kayması olabilir.",
             "Yalnızca yazım tutarsızlığından saygısızlık veya yanlış hitap çıkarma.",
             "Ton ve telaffuz için açık kanıt yoksa emin değilsen Unresolved ver.",
+            "evidence.quote ve değerlendirme kanıtı ham segment metninden alınsın.",
+            "segmentId yalnızca yukarıdaki segment kimliklerinden biri olsun.",
         ]
     )
     if len(questions) >= _COMPACT_QUESTION_COUNT:
@@ -139,6 +200,76 @@ def build_prompt(
     return "\n".join(lines)
 
 
+def build_transcript_corrections_prompt(segments: list[dict]) -> str:
+    lines = [
+        "Görev: Türkçe müşteri hizmetleri ASR transkriptinde yalnızca bariz konuşma tanıma hatalarını transcriptCorrections listesine yaz.",
+        "Neleri düzelt: Fonetik kaymalar (yanlış duyulan kelimeler), marka/kurum/kişi adı ve e-posta hataları, teknik terim veya referans kodu hataları, bağlamla açıkça çelişen olumlu/olumsuz (polarite) kaymaları.",
+        "Neleri düzeltme: Doğru Türkçe kelimeleri, günlük konuşma dilini, iyelik/çekim eklerini, küfür/argoyu, gramer veya noktalama eksiklerini değiştirme. Emin değilsen düzeltme ekleme.",
+        "original ilgili segment metninin birebir alt dizisi olmalı.",
+        "segmentId aşağıdaki kimliklerden biri olmalı.",
+        "Tüm segmentleri tara; yukarıdaki kriterlere uyan bariz hatalarda giriş ekle.",
+        "En fazla 15 giriş döndür; gerçekten bariz hata yoksa boş dizi döndür.",
+        "Örnek: SEG-012|faizsiz iyade|faizsiz iade|Finansal iade bağlamı",
+        "",
+        "Segmentler:",
+    ]
+    for segment in collapse_repeated_hallucinations(segments):
+        lines.append(f"{segment['segmentId']}|{segment['text']}")
+    return "\n".join(lines)
+
+
+def request_transcript_corrections(
+    segments: list[dict],
+    api_key: str,
+    model: str,
+    call_id: str | None = None,
+) -> tuple[PreparedTranscriptCorrection, ...]:
+    prompt = build_transcript_corrections_prompt(segments)
+    started = time.perf_counter()
+    try:
+        result = generate_json(
+            prompt,
+            TranscriptCorrectionsOutput,
+            api_key,
+            model,
+            call_id=call_id,
+            disable_thinking=True,
+            budget_seconds=None,
+            timeout_seconds=settings.evaluation_gemini_timeout_seconds,
+            retry_attempts=2,
+            budget_error_category="evaluation_failed",
+        )
+        if not isinstance(result.value, TranscriptCorrectionsOutput):
+            payload = TranscriptCorrectionsOutput.model_validate(result.value)
+        else:
+            payload = result.value
+        wrapper = ModelEvaluation(
+            speakerRoles=[],
+            items=[],
+            transcriptCorrections=payload.transcriptCorrections,
+        )
+        corrections = sanitize_transcript_corrections(wrapper, segments)
+        if call_id:
+            log_stage(
+                call_id,
+                "transcript_corrections",
+                event="end",
+                duration_ms=_duration_ms_since(started),
+                confirmed_role_map="present" if corrections else "absent",
+            )
+        return corrections
+    except Exception:
+        if call_id:
+            log_stage(
+                call_id,
+                "transcript_corrections",
+                event="end",
+                duration_ms=_duration_ms_since(started),
+                error_category="transcript_corrections_failed",
+            )
+        return ()
+
+
 def request_model_evaluation(
     segments: list[dict],
     questions: list[dict],
@@ -147,16 +278,16 @@ def request_model_evaluation(
     confirmed_roles: dict[str, str] | None = None,
     corrective: bool = False,
     call_id: str | None = None,
-) -> ModelEvaluation:
+) -> EvaluationResult:
     from google import genai
     from google.genai import types
 
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=_gemini_timeout_ms(),
+            timeout=_timeout_ms(settings.evaluation_gemini_timeout_seconds),
             retry_options=types.HttpRetryOptions(
-                attempts=_RETRY_ATTEMPTS,
+                attempts=1,
                 initial_delay=_RETRY_INITIAL_DELAY_SECONDS,
                 max_delay=_RETRY_MAX_DELAY_SECONDS,
                 exp_base=2,
@@ -167,15 +298,21 @@ def request_model_evaluation(
     )
     prompt = build_prompt(segments, questions, confirmed_roles, corrective)
     schema = _response_model(len(questions))
+    budget_started = time.perf_counter()
+    budget_seconds = settings.evaluation_gemini_budget_seconds
     try:
-        return _complete_model_evaluation(
+        output = _complete_model_evaluation(
             client,
             model,
             prompt,
             schema,
             call_id=call_id,
             attempt=1,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category="evaluation_failed",
         )
+        return EvaluationResult(output, model)
     except EvaluationRejected:
         raise
     except Exception as error:
@@ -187,6 +324,9 @@ def request_model_evaluation(
             error,
             call_id=call_id,
             attempt=2,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category="evaluation_failed",
         )
 
 
@@ -198,10 +338,20 @@ def _complete_model_evaluation(
     *,
     call_id: str | None = None,
     attempt: int = 1,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
 ) -> ModelEvaluation:
     started = time.perf_counter()
     outcome = "reject"
+    api_status: str | None = None
+    api_message: str | None = None
     try:
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
             response = client.models.generate_content(
                 model=model,
@@ -210,6 +360,7 @@ def _complete_model_evaluation(
             )
         except Exception as error:
             outcome = _gemini_outcome(error)
+            api_status, api_message = _gemini_http_log_fields(error)
             raise error
         try:
             parsed = coerce_model_evaluation(
@@ -226,12 +377,16 @@ def _complete_model_evaluation(
             raise _rejected(error) from None
     finally:
         if call_id:
+            if outcome == "http_404":
+                _warn_dead_gemini_model(call_id, model)
             log_gemini_attempt(
                 call_id,
                 model=model,
                 attempt=attempt,
                 duration_ms=_duration_ms_since(started),
                 outcome=outcome,
+                api_status=api_status,
+                api_message=api_message,
             )
 
 
@@ -248,21 +403,59 @@ def _gemini_outcome(error: BaseException) -> str:
     return "reject"
 
 
-def _generation_config(model: str, schema):
+def _warn_dead_gemini_model(call_id: str | None, model: str) -> None:
+    if not call_id or not model.strip():
+        return
+    token = re.sub(r"[^0-9A-Za-z_.-]+", "_", model.strip())
+    token = re.sub(r"_+", "_", token).strip("_") or "unknown"
+    logger.warning("callId=%s stage=gemini event=dead_model model=%s", call_id, token[:80])
+
+
+def _gemini_http_log_fields(error: BaseException) -> tuple[str | None, str | None]:
+    code = getattr(error, "code", None)
+    if not isinstance(code, int) or isinstance(code, bool) or not 400 <= code <= 599:
+        return None, None
+    status = getattr(error, "status", None)
+    status_token = _status_token(status) if isinstance(status, str) else None
+    raw = getattr(error, "message", None)
+    if not isinstance(raw, str) or not raw.strip():
+        raw = str(error)
+    message = _log_token(raw)
+    if not message:
+        return status_token, None
+    if len(message) > 200:
+        message = message[:200]
+    return status_token, message
+
+
+def _thinking_config(model: str, *, disable_thinking: bool = False):
     from google.genai import types
 
+    if disable_thinking and "flash-lite" in model:
+        return None
     if model.startswith("gemini-2.5"):
-        thinking = types.ThinkingConfig(thinking_budget=0)
-    else:
-        thinking = types.ThinkingConfig(
-            thinking_level=types.ThinkingLevel[GEMINI_THINKING_LEVEL],
+        return types.ThinkingConfig(thinking_budget=0)
+    if disable_thinking:
+        return types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel.MINIMAL,
         )
-    return types.GenerateContentConfig(
-        temperature=0,
-        response_mime_type="application/json",
-        response_schema=schema,
-        thinking_config=thinking,
+    return types.ThinkingConfig(
+        thinking_level=types.ThinkingLevel[GEMINI_THINKING_LEVEL],
     )
+
+
+def _generation_config(model: str, schema, *, disable_thinking: bool = False):
+    from google.genai import types
+
+    thinking = _thinking_config(model, disable_thinking=disable_thinking)
+    fields: dict = {
+        "temperature": 0,
+        "response_mime_type": "application/json",
+        "response_schema": schema,
+    }
+    if thinking is not None:
+        fields["thinking_config"] = thinking
+    return types.GenerateContentConfig(**fields)
 
 
 def generate_json(
@@ -271,16 +464,23 @@ def generate_json(
     api_key: str,
     model: str,
     call_id: str | None = None,
-):
+    *,
+    disable_thinking: bool = False,
+    fallback_models: tuple[str, ...] | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
+    timeout_seconds: int | None = None,
+    retry_attempts: int | None = None,
+) -> GeminiJsonResult:
     from google import genai
     from google.genai import types
 
     client = genai.Client(
         api_key=api_key,
         http_options=types.HttpOptions(
-            timeout=_gemini_timeout_ms(),
+            timeout=_timeout_ms(timeout_seconds),
             retry_options=types.HttpRetryOptions(
-                attempts=_RETRY_ATTEMPTS,
+                attempts=_retry_attempts(retry_attempts),
                 initial_delay=_RETRY_INITIAL_DELAY_SECONDS,
                 max_delay=_RETRY_MAX_DELAY_SECONDS,
                 exp_base=2,
@@ -289,19 +489,25 @@ def generate_json(
             ),
         ),
     )
+    budget_started = time.perf_counter()
     try:
-        return _complete_schema(
+        value = _complete_schema(
             client,
             model,
             prompt,
             schema,
             call_id=call_id,
             attempt=1,
+            disable_thinking=disable_thinking,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category=budget_error_category,
         )
+        return GeminiJsonResult(value, model)
     except EvaluationRejected:
         raise
     except Exception as error:
-        return _try_fallback_schema(
+        value, used_model = _try_fallback_schema(
             client,
             model,
             prompt,
@@ -309,7 +515,13 @@ def generate_json(
             error,
             call_id=call_id,
             attempt=2,
+            disable_thinking=disable_thinking,
+            fallback_models=fallback_models,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+            budget_error_category=budget_error_category,
         )
+        return GeminiJsonResult(value, used_model)
 
 
 def _complete_schema(
@@ -320,18 +532,34 @@ def _complete_schema(
     *,
     call_id: str | None = None,
     attempt: int = 1,
+    disable_thinking: bool = False,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
 ):
     started = time.perf_counter()
     outcome = "reject"
+    api_status: str | None = None
+    api_message: str | None = None
     try:
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
             response = client.models.generate_content(
                 model=model,
                 contents=prompt,
-                config=_generation_config(model, schema),
+                config=_generation_config(
+                    model,
+                    schema,
+                    disable_thinking=disable_thinking,
+                ),
             )
         except Exception as error:
             outcome = _gemini_outcome(error)
+            api_status, api_message = _gemini_http_log_fields(error)
             raise error
         parsed = getattr(response, "parsed", None)
         text = getattr(response, "text", None)
@@ -352,12 +580,16 @@ def _complete_schema(
         raise EvaluationRejected("evaluation_failed", "ModelOutput", "schema_missing")
     finally:
         if call_id:
+            if outcome == "http_404":
+                _warn_dead_gemini_model(call_id, model)
             log_gemini_attempt(
                 call_id,
                 model=model,
                 attempt=attempt,
                 duration_ms=_duration_ms_since(started),
                 outcome=outcome,
+                api_status=api_status,
+                api_message=api_message,
             )
 
 
@@ -370,21 +602,37 @@ def _try_fallback_schema(
     *,
     call_id: str | None = None,
     attempt: int = 2,
-):
+    disable_thinking: bool = False,
+    fallback_models: tuple[str, ...] | None = None,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
+) -> tuple[object, str]:
     if not _should_switch_model(error):
         raise _rejected(error) from None
     last_error: Exception = error
     next_attempt = attempt
-    for candidate in _fallback_models(model):
+    chain = fallback_models if fallback_models is not None else _fallback_models(model)
+    for candidate in chain:
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
-            return _complete_schema(
+            value = _complete_schema(
                 client,
                 candidate,
                 prompt,
                 schema,
                 call_id=call_id,
                 attempt=next_attempt,
+                disable_thinking=disable_thinking,
+                budget_started=budget_started,
+                budget_seconds=budget_seconds,
+                budget_error_category=budget_error_category,
             )
+            return value, candidate
         except EvaluationRejected:
             raise
         except Exception as fallback_error:
@@ -404,21 +652,33 @@ def _try_fallback_models(
     *,
     call_id: str | None = None,
     attempt: int = 2,
-) -> ModelEvaluation:
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+    budget_error_category: str = "evaluation_failed",
+) -> EvaluationResult:
     if not _should_switch_model(error):
         raise _rejected(error) from None
     last_error: Exception = error
     next_attempt = attempt
     for candidate in _fallback_models(model):
+        _ensure_gemini_budget(
+            budget_started,
+            budget_seconds,
+            budget_error_category=budget_error_category,
+        )
         try:
-            return _complete_model_evaluation(
+            output = _complete_model_evaluation(
                 client,
                 candidate,
                 prompt,
                 schema,
                 call_id=call_id,
                 attempt=next_attempt,
+                budget_started=budget_started,
+                budget_seconds=budget_seconds,
+                budget_error_category=budget_error_category,
             )
+            return EvaluationResult(output, candidate)
         except EvaluationRejected:
             raise
         except Exception as fallback_error:
@@ -426,7 +686,56 @@ def _try_fallback_models(
             if not _should_switch_model(fallback_error):
                 raise _rejected(fallback_error) from None
         next_attempt += 1
+    if _gemini_chain_exhausted_for_groq(last_error):
+        return _try_groq_evaluation_ring(
+            prompt,
+            schema,
+            last_error,
+            call_id=call_id,
+            budget_started=budget_started,
+            budget_seconds=budget_seconds,
+        )
     raise _rejected(last_error) from None
+
+
+def _gemini_chain_exhausted_for_groq(error: BaseException) -> bool:
+    return (
+        _is_resource_exhausted(error)
+        or _is_not_found(error)
+        or _is_server_error(error)
+    )
+
+
+def _try_groq_evaluation_ring(
+    prompt: str,
+    schema,
+    last_error: BaseException,
+    *,
+    call_id: str | None = None,
+    budget_started: float | None = None,
+    budget_seconds: int | None = None,
+) -> EvaluationResult:
+    api_key = settings.groq_api_key.strip()
+    model = settings.groq_chat_model.strip()
+    if not api_key or not model:
+        raise _rejected(last_error) from None
+    _ensure_gemini_budget(
+        budget_started,
+        budget_seconds,
+        budget_error_category="evaluation_failed",
+    )
+    from workers.groq_evaluation import groq_model_listed, request_groq_model_evaluation
+
+    if not groq_model_listed(api_key, model):
+        raise EvaluationRejected("evaluation_failed", "GroqModel", "not_listed")
+    output, used_model = request_groq_model_evaluation(
+        prompt,
+        schema,
+        api_key,
+        model,
+        call_id=call_id,
+    )
+    return EvaluationResult(output, used_model, True)
 
 
 def _fallback_models(model: str) -> tuple[str, ...]:
@@ -540,10 +849,21 @@ def _response_model(question_count: int):
 
 
 def _gemini_timeout_ms() -> int:
-    seconds = settings.gemini_timeout_seconds
-    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds <= 0:
-        seconds = _DEFAULT_TIMEOUT_SECONDS
-    return seconds * 1000
+    return _timeout_ms(None)
+
+
+def _timeout_ms(seconds: int | None) -> int:
+    chosen = settings.gemini_timeout_seconds if seconds is None else seconds
+    if isinstance(chosen, bool) or not isinstance(chosen, int) or chosen <= 0:
+        chosen = _DEFAULT_TIMEOUT_SECONDS
+    return chosen * 1000
+
+
+def _retry_attempts(attempts: int | None) -> int:
+    chosen = _RETRY_ATTEMPTS if attempts is None else attempts
+    if isinstance(chosen, bool) or not isinstance(chosen, int) or chosen <= 0:
+        return _RETRY_ATTEMPTS
+    return chosen
 
 
 def _rejected(error: BaseException) -> EvaluationRejected:
@@ -674,11 +994,63 @@ def _fold(text: str) -> str:
     return " ".join(text.casefold().split()).replace("i̇", "i")
 
 
+def sanitize_transcript_corrections(
+    model: ModelEvaluation,
+    segments: list[dict],
+) -> tuple[PreparedTranscriptCorrection, ...]:
+    texts = {
+        segment["segmentId"]: segment["text"]
+        for segment in segments
+        if isinstance(segment.get("segmentId"), str) and isinstance(segment.get("text"), str)
+    }
+    kept: list[PreparedTranscriptCorrection] = []
+    spans_by_segment: dict[str, list[tuple[int, int]]] = {}
+    for entry in model.transcriptCorrections:
+        if len(kept) >= _MAX_TRANSCRIPT_CORRECTIONS:
+            break
+        segment_id = entry.segmentId.strip()
+        text = texts.get(segment_id)
+        if text is None:
+            continue
+        original_raw = entry.original.strip()
+        corrected_raw = entry.corrected.strip()
+        if not original_raw or not corrected_raw or original_raw == corrected_raw:
+            continue
+        if len(corrected_raw) > _MAX_TRANSCRIPT_CORRECTED_LEN:
+            corrected_raw = corrected_raw[:_MAX_TRANSCRIPT_CORRECTED_LEN].rstrip()
+        matched = _verbatim_quote(original_raw, text)
+        if matched is None:
+            continue
+        start = text.find(matched)
+        if start < 0:
+            continue
+        end = start + len(matched)
+        existing = spans_by_segment.setdefault(segment_id, [])
+        if any(not (end <= span_start or start >= span_end) for span_start, span_end in existing):
+            continue
+        existing.append((start, end))
+        reason = entry.reason.strip()
+        if len(reason) > _MAX_TRANSCRIPT_CORRECTION_REASON:
+            reason = reason[:_MAX_TRANSCRIPT_CORRECTION_REASON].rstrip()
+        kept.append(
+            PreparedTranscriptCorrection(
+                segment_id=segment_id,
+                original=matched,
+                corrected=corrected_raw,
+                reason=reason,
+            )
+        )
+    return tuple(kept)
+
+
 def assess_model_output(
     model: ModelEvaluation,
     segments: list[dict],
     questions: list[dict],
     confirmed_roles: dict[str, str] | None = None,
+    *,
+    evaluation_model: str = "",
+    evaluation_fallback_used: bool = False,
 ) -> Assessment:
     if _confirmed_map_supplied(confirmed_roles):
         roles = _confirmed_roles_or_none(confirmed_roles, segments)
@@ -709,6 +1081,9 @@ def assess_model_output(
         sentiment=model.sentiment,
         escalation_risk=model.escalationRisk is True,
         knockout_failed=failed,
+        evaluation_model=evaluation_model.strip(),
+        evaluation_fallback_used=evaluation_fallback_used,
+        transcript_corrections=sanitize_transcript_corrections(model, segments),
     )
     return Assessment("ready", prepared)
 

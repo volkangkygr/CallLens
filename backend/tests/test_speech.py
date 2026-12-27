@@ -1,4 +1,6 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -436,6 +438,17 @@ class TurnSmoothingTests(unittest.TestCase):
         )
         self.assertEqual([turn["start"] for turn in distant], [12.05])
 
+    def test_clip_turns_excludes_cross_speaker_overlap_from_slice(self):
+        turns = [
+            {"start": 69.0, "end": 84.0, "speaker": "SPEAKER_00"},
+            {"start": 79.8, "end": 80.3, "speaker": "SPEAKER_01"},
+        ]
+        clips = clip_turns(turns, 90.0)
+        windows = [(clip["slice_start"], clip["slice_end"]) for clip in clips]
+        for slice_start, slice_end in windows:
+            overlap = max(0.0, min(slice_end, 80.3) - max(slice_start, 79.8))
+            self.assertLess(overlap, 0.05, msg=(slice_start, slice_end))
+
     def test_padding_is_clamped_to_the_file(self):
         clips = clip_turns(
             [{"start": 0.05, "end": 0.4, "speaker": "SPEAKER_00"}],
@@ -680,6 +693,21 @@ class UniversalSpeechGuardTests(unittest.TestCase):
             self.assertTrue(speech._is_rejected_text(text, [{"no_speech_prob": 0.1}]))
         self.assertFalse(speech._is_rejected_text("Evet", []))
         self.assertFalse(speech._is_rejected_text("İyi günler efendim", None))
+        self.assertFalse(
+            speech._is_rejected_text("Teşekkür ederim, iyi günler.", None)
+        )
+        self.assertTrue(
+            speech._is_rejected_text(
+                "Altyazı ekleyen ve yorumladığı için teşekkürler.",
+                None,
+            )
+        )
+        self.assertTrue(
+            speech._is_rejected_text(
+                "Abone olup izlediğiniz için teşekkürler.",
+                None,
+            )
+        )
         self.assertTrue(
             speech._is_silence_hallucination(
                 [{"no_speech_prob": 0.86, "avg_logprob": -1.51}]
@@ -842,6 +870,265 @@ class SanitizeSegmentTextTests(unittest.TestCase):
         packed = speech._segments_from_clips(pieces)
         stored = speech.sanitize_segments_for_storage(packed)
         self.assertEqual(stored[0]["text"], "hayır, hayır, hayır,")
+
+
+class SinglePassAsrTests(unittest.TestCase):
+    def test_merges_consecutive_asr_segments_on_same_turn(self):
+        turns = [
+            {"start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"},
+            {"start": 2.0, "end": 5.0, "speaker": "SPEAKER_01"},
+        ]
+        asr = [
+            {"start": 0.2, "end": 0.8, "text": "merhaba"},
+            {"start": 1.0, "end": 1.5, "text": "dünya"},
+            {"start": 2.5, "end": 3.0, "text": "evet"},
+        ]
+        pieces = speech.align_asr_segments_to_turns(asr, turns)
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(pieces[0]["speaker"], "SPEAKER_00")
+        self.assertEqual(pieces[0]["text"], "merhaba dünya")
+        self.assertEqual(pieces[0]["start"], 0.2)
+        self.assertEqual(pieces[0]["end"], 1.5)
+        self.assertEqual(pieces[1]["text"], "evet")
+
+    def test_midpoint_maps_to_overlapping_turn(self):
+        turns = [
+            {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+            {"start": 1.0, "end": 3.0, "speaker": "SPEAKER_01"},
+        ]
+        asr = [{"start": 0.9, "end": 1.1, "text": "geçiş"}]
+        pieces = speech.align_asr_segments_to_turns(asr, turns)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0]["speaker"], "SPEAKER_01")
+
+    def test_short_orphan_without_turn_is_skipped(self):
+        turns = [{"start": 1.0, "end": 3.0, "speaker": "SPEAKER_00"}]
+        asr = [{"start": 0.0, "end": 0.2, "text": "gürültü"}]
+        pieces = speech.align_asr_segments_to_turns(asr, turns)
+        self.assertEqual(pieces, [])
+
+    def test_rejected_hallucination_segment_is_dropped(self):
+        turns = [{"start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"}]
+        asr = [
+            {
+                "start": 0.0,
+                "end": 1.0,
+                "text": "altyazı mk",
+                "no_speech_prob": 0.1,
+            }
+        ]
+        pieces = speech.align_asr_segments_to_turns(asr, turns)
+        self.assertEqual(len(pieces), 1)
+        self.assertTrue(pieces[0].get("force_mlx_patch"))
+        self.assertEqual(pieces[0].get("text"), "")
+
+    @patch.object(speech.settings, "groq_api_key", "")
+    def test_resolve_provider_without_groq_key_uses_mlx(self):
+        with patch.object(speech.settings, "asr_provider", "groq"):
+            self.assertEqual(speech._resolve_asr_provider(), "mlx")
+
+    def test_parse_groq_verbose_json_segments(self):
+        payload = {
+            "segments": [
+                {"start": 0.0, "end": 1.2, "text": "alo", "avg_logprob": -0.2},
+                {"start": 1.2, "end": 2.0, "text": "  ", "avg_logprob": -0.3},
+            ]
+        }
+        segments = speech._parse_groq_verbose_segments(payload)
+        self.assertEqual(len(segments), 1)
+        self.assertEqual(segments[0]["text"], "alo")
+
+    def test_legacy_clip_mode_default_is_off(self):
+        self.assertFalse(speech.settings.speech_legacy_clip_mode)
+
+    def test_crossing_long_segment_triggers_mlx_patch_marker(self):
+        turns = [
+            {"start": 0.0, "end": 5.0, "speaker": "SPEAKER_00"},
+            {"start": 5.0, "end": 10.0, "speaker": "SPEAKER_01"},
+        ]
+        asr = [{"start": 0.0, "end": 8.0, "text": "uzun ortak metin denemesi"}]
+        pieces = speech.align_asr_segments_to_turns(asr, turns)
+        self.assertEqual(len(pieces), 1)
+        self.assertTrue(pieces[0].get("force_mlx_patch"))
+
+    def test_groq_window_accepts_fully_contained_segment(self):
+        asr = [{"start": 1.0, "end": 2.5, "text": "merhaba"}]
+        text, ok = speech._groq_text_for_window(asr, 0.5, 3.0)
+        self.assertTrue(ok)
+        self.assertEqual(text, "merhaba")
+
+    def test_groq_window_rejects_boundary_leak(self):
+        asr = [{"start": 0.0, "end": 4.0, "text": "iki konuşmacı"}]
+        text, ok = speech._groq_text_for_window(asr, 2.0, 3.5)
+        self.assertFalse(ok)
+        self.assertEqual(text, "")
+
+    def test_orphan_groq_segment_is_kept_with_speaker(self):
+        turns = [{"start": 0.0, "end": 2.0, "speaker": "SPEAKER_00"}]
+        asr = [{"start": 200.0, "end": 205.0, "text": "bekleme müziği üstüne konuşma"}]
+        pieces, stats = speech._pieces_from_groq_segments(asr, turns)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(pieces[0]["text"], "bekleme müziği üstüne konuşma")
+        self.assertGreater(stats["groq_orphan_assigned"], 0)
+
+    def test_groq_word_alignment_splits_speakers(self):
+        turns = [
+            {"start": 0.0, "end": 0.8, "speaker": "SPEAKER_00"},
+            {"start": 1.0, "end": 3.0, "speaker": "SPEAKER_01"},
+        ]
+        asr = [
+            {
+                "start": 0.0,
+                "end": 2.5,
+                "text": "merhaba evet",
+                "words": [
+                    {"word": "merhaba", "start": 0.1, "end": 0.5},
+                    {"word": "evet", "start": 1.3, "end": 1.6},
+                ],
+            }
+        ]
+        pieces, stats = speech._pieces_from_groq_segments(asr, turns)
+        self.assertEqual(len(pieces), 2)
+        self.assertEqual(pieces[0]["speaker"], "SPEAKER_00")
+        self.assertEqual(pieces[1]["speaker"], "SPEAKER_01")
+        self.assertEqual(stats["groq_words_returned"], 2)
+        self.assertEqual(stats["groq_word_groups"], 2)
+        self.assertEqual(stats["groq_speaker_split_segments"], 1)
+
+    def test_groq_empty_words_falls_back_to_segment_level(self):
+        turns = [
+            {"start": 0.0, "end": 1.0, "speaker": "SPEAKER_00"},
+            {"start": 1.0, "end": 2.0, "speaker": "SPEAKER_01"},
+        ]
+        asr = [{"start": 0.0, "end": 2.0, "text": "paylaştınız mı hayır", "words": []}]
+        pieces, stats = speech._pieces_from_groq_segments(asr, turns)
+        self.assertEqual(len(pieces), 1)
+        self.assertEqual(stats["groq_words_returned"], 0)
+        self.assertEqual(stats["groq_word_groups"], 0)
+        self.assertEqual(stats["groq_speaker_split_segments"], 0)
+
+    def test_groq_asr_form_requests_word_timestamps_when_enabled(self):
+        with patch.object(speech.settings, "groq_use_word_timestamps", True):
+            _fields, arrays = speech._groq_asr_form_fields()
+        self.assertIsNone(arrays)
+
+    def test_groq_asr_form_omits_word_timestamps_when_disabled(self):
+        with patch.object(speech.settings, "groq_use_word_timestamps", False):
+            _fields, arrays = speech._groq_asr_form_fields()
+        self.assertIsNone(arrays)
+
+    def test_transcribe_full_groq_uses_mocked_verbose_json(self):
+        payload = {
+            "segments": [
+                {
+                    "start": 0.0,
+                    "end": 1.0,
+                    "text": "alo",
+                    "words": [{"word": "alo", "start": 0.0, "end": 0.5}],
+                }
+            ]
+        }
+
+        class _Response:
+            def read(self):
+                import json
+
+                return json.dumps(payload).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        with (
+            patch.object(speech.settings, "groq_api_key", "test-key"),
+            patch.object(speech.settings, "groq_use_word_timestamps", True),
+            patch("urllib.request.urlopen", return_value=_Response()),
+        ):
+            with tempfile.NamedTemporaryFile(suffix=".wav") as handle:
+                handle.write(b"RIFF")
+                handle.flush()
+                segments, groq_429 = speech._transcribe_full_groq(Path(handle.name))
+        self.assertEqual(groq_429, 0)
+        self.assertEqual(len(segments), 1)
+        self.assertEqual(len(segments[0]["words"]), 1)
+
+    def test_is_garbled_flags_short_token_salad(self):
+        text = "a b c d e f g h i j k l m n o p"
+        self.assertTrue(speech._is_garbled_text(text))
+
+    def test_garbled_piece_forces_mlx_patch_in_merge(self):
+        turns = [{"start": 0.0, "end": 4.0, "speaker": "SPEAKER_00"}]
+        pieces = speech.align_asr_segments_to_turns(
+            [{"start": 0.0, "end": 3.0, "text": "a b c d e f g h i j k l"}],
+            turns,
+        )
+        self.assertTrue(pieces[0].get("force_mlx_patch"))
+
+    def test_overlapping_similar_text_is_a_repeat(self):
+        piece = {
+            "start": 1.0,
+            "end": 3.0,
+            "text": "faturamı iptal etmek istiyorum",
+            "speaker": "SPEAKER_00",
+        }
+        self.assertTrue(
+            speech._utterance_repeats("faturamı iptal etmek istiyorum", 1.1, 2.9, piece)
+        )
+
+    def test_overlapping_different_speech_is_not_a_repeat(self):
+        piece = {
+            "start": 1.0,
+            "end": 3.0,
+            "text": "faturamı iptal etmek istiyorum",
+            "speaker": "SPEAKER_00",
+        }
+        self.assertFalse(
+            speech._utterance_repeats("hayır o işlem bana ait değil", 1.2, 2.8, piece)
+        )
+
+    def test_contained_fragment_in_overlapping_window_is_a_repeat(self):
+        piece = {
+            "start": 0.0,
+            "end": 4.0,
+            "text": "faturamı iptal etmek istiyorum hemen",
+            "speaker": "SPEAKER_00",
+        }
+        self.assertTrue(
+            speech._utterance_repeats("iptal etmek istiyorum", 0.4, 2.2, piece)
+        )
+
+    def test_same_text_outside_the_window_is_not_a_repeat(self):
+        piece = {
+            "start": 10.0,
+            "end": 12.0,
+            "text": "iyi günler",
+            "speaker": "SPEAKER_01",
+        }
+        self.assertFalse(speech._utterance_repeats("iyi günler", 0.0, 1.0, piece))
+
+    def test_collapse_drops_overlapping_fragment(self):
+        pieces = [
+            {
+                "speaker": "SPEAKER_00",
+                "start": 0.0,
+                "end": 3.0,
+                "text": "faturamı iptal etmek istiyorum",
+            },
+            {
+                "speaker": "SPEAKER_00",
+                "start": 0.2,
+                "end": 2.8,
+                "text": "iptal etmek istiyorum",
+            },
+            {"speaker": "SPEAKER_01", "start": 3.2, "end": 4.0, "text": "tamam"},
+        ]
+        kept = speech._collapse_overlapping_repeats(pieces)
+        self.assertEqual(
+            [item["text"] for item in kept],
+            ["faturamı iptal etmek istiyorum", "tamam"],
+        )
 
 
 if __name__ == "__main__":

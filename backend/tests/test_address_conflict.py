@@ -17,6 +17,15 @@ class AddressConflictTests(unittest.TestCase):
         roles = {"SPEAKER_00": "Customer", "SPEAKER_01": "Representative"}
         self.assertTrue(has_asr_name_conflict(segments, roles))
 
+    def test_rep_honorific_spelling_variant_triggers_conflict(self):
+        segments = [
+            {"speakerLabel": "SPEAKER_00", "text": "Nasılsınız Akif Bey?"},
+            {"speakerLabel": "SPEAKER_00", "text": "Mail adresi Akif Bey."},
+            {"speakerLabel": "SPEAKER_00", "text": "Açık Bey, onaylıyor musunuz?"},
+        ]
+        roles = {"SPEAKER_00": "Representative", "SPEAKER_01": "Customer"}
+        self.assertTrue(has_asr_name_conflict(segments, roles))
+
     def test_single_wrong_honorific_is_ignored(self):
         segments = [
             {"speakerLabel": "SPEAKER_00", "text": "İsmim Murat."},

@@ -52,6 +52,8 @@ def apply_address_conflicts(
 
 
 def has_asr_name_conflict(segments: list[dict], roles: dict[str, str]) -> bool:
+    if _rep_honorific_spelling_conflict(segments, roles):
+        return True
     customer_name = _customer_declared_name(segments, roles)
     if customer_name is None:
         return False
@@ -80,6 +82,14 @@ def _customer_declared_name(segments: list[dict], roles: dict[str, str]) -> str 
     if len(names) != 1:
         return None
     return next(iter(names))
+
+
+def _rep_honorific_spelling_conflict(segments: list[dict], roles: dict[str, str]) -> bool:
+    """Temsilci hitaplarında aynı kişi için birden fazla yazım (ör. Akif / Açık)."""
+    counts = _representative_honorific_counts(segments, roles)
+    if len(counts) < 2:
+        return False
+    return sum(counts.values()) >= MIN_REP_HITS
 
 
 def _representative_honorific_counts(

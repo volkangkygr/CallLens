@@ -113,6 +113,15 @@ def save_completed_evaluation(
                 "originalScore": prepared.original_score,
                 "currentScore": prepared.current_score,
                 "status": prepared.status,
+                "transcriptCorrections": [
+                    {
+                        "segmentId": item.segment_id,
+                        "original": item.original,
+                        "corrected": item.corrected,
+                        "reason": item.reason,
+                    }
+                    for item in prepared.transcript_corrections
+                ],
                 "createdAt": firestore.SERVER_TIMESTAMP,
             },
         )
@@ -145,6 +154,8 @@ def save_completed_evaluation(
                 "errorCategory": None,
                 "errorMessage": None,
                 "evaluationStatus": prepared.status,
+                "evaluationModel": prepared.evaluation_model or None,
+                "evaluationFallbackUsed": True if prepared.evaluation_fallback_used else None,
                 "currentScore": prepared.current_score,
                 "originalScore": prepared.original_score,
                 "isManuallyOverridden": False,

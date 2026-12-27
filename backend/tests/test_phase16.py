@@ -53,6 +53,7 @@ class TalkMetricTests(unittest.TestCase):
         )
         self.assertEqual(metrics["representativeTalkSeconds"], 12)
         self.assertEqual(metrics["customerTalkSeconds"], 4)
+        self.assertEqual(metrics["recordingDurationSeconds"], 18)
         self.assertEqual(metrics["overlapSeconds"], 2)
         self.assertEqual(metrics["silenceSeconds"], 4)
         self.assertEqual(metrics["longestSilenceSeconds"], 4)
@@ -232,16 +233,16 @@ class CalibrationTests(unittest.TestCase):
         self.assertEqual(report["changedItemCount"], 1)
         self.assertEqual(report["averageScoreDeviation"], -10)
         self.assertEqual(report["measuredCallCount"], 3)
-        self.assertEqual(report["medianActiveSeconds"], 100)
+        self.assertAlmostEqual(report["averageActiveSeconds"], (1000 + 100 + 50) / 3)
         self.assertEqual(report["nfr10ThresholdSeconds"], NFR10_ACTIVE_SECONDS)
         self.assertEqual(report["nfr10ExceededCount"], 1)
 
-    def test_even_median_and_unmeasured_company_stay_empty(self):
+    def test_average_active_seconds_and_unmeasured_company_stay_empty(self):
         first = final_call("C-001", activeSeconds=100, processingStatus="Pending")
         second = final_call("C-002", activeSeconds=900, processingStatus="Failed")
         report = build_performance("sirket-a", [first, second], REPS, None)
         self.assertEqual(report["measuredCallCount"], 2)
-        self.assertEqual(report["medianActiveSeconds"], 500)
+        self.assertEqual(report["averageActiveSeconds"], 500)
         self.assertEqual(report["nfr10ExceededCount"], 0)
         self.assertEqual(report["calibrationCallCount"], 0)
         self.assertIsNone(report["decisionAgreementRate"])

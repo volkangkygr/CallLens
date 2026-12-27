@@ -46,8 +46,11 @@ def load_coaching_header(company_id: str, representative_id: str) -> dict | None
             }
         )
     stored_ids = data.get("coachingSourceCallIds")
+    name = data.get("name")
     return {
         "summary": data.get("coachingSummary"),
+        "plan": data.get("coachingPlan") if isinstance(data.get("coachingPlan"), dict) else None,
+        "representativeName": name.strip() if isinstance(name, str) and name.strip() else None,
         "sourceIds": stored_ids if isinstance(stored_ids, list) else None,
         "calls": calls,
     }
@@ -97,6 +100,8 @@ def save_coaching_summary(
     representative_id: str,
     summary: str,
     source_ids: list[str],
+    *,
+    plan: dict | None = None,
 ) -> None:
     database = get_firestore()
     reference = (
@@ -105,10 +110,11 @@ def save_coaching_summary(
         .collection("representatives")
         .document(representative_id)
     )
-    reference.update(
-        {
-            "coachingSummary": summary,
-            "coachingSourceCallIds": list(source_ids),
-            "coachingUpdatedAt": firestore.SERVER_TIMESTAMP,
-        }
-    )
+    payload: dict = {
+        "coachingSummary": summary,
+        "coachingSourceCallIds": list(source_ids),
+        "coachingUpdatedAt": firestore.SERVER_TIMESTAMP,
+    }
+    if isinstance(plan, dict) and plan:
+        payload["coachingPlan"] = plan
+    reference.update(payload)

@@ -24,5 +24,6 @@ class RepresentativeResponse(BaseModel):
     fullName: str
     employeeCode: str | None = None
     isActive: bool = True
+    createdAt: str | None = None
     callCount: int = 0
     averageScore: float | None = None

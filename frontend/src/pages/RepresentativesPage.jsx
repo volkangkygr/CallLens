@@ -3,6 +3,7 @@ import { Link, useOutletContext } from "react-router-dom";
 import { apiRequest } from "../api";
 import { publishCatalog } from "../catalog";
 import EmptyState from "../components/EmptyState";
+import PageHeader from "../components/PageHeader";
 import ScoreMeter from "../components/ScoreMeter";
 import Skeleton from "../components/Skeleton";
 import { arrangeRepresentatives, sameIdentity } from "../present";
@@ -132,15 +133,16 @@ export default function RepresentativesPage() {
 
   return (
     <section>
-      <div className="flex items-center justify-between gap-4">
-        <div>
-          <h1>Temsilciler</h1>
-          <p className="mt-1 text-sm text-muted">Şirketteki temsilciler. Ad, kimliğin yerine geçmez.</p>
-        </div>
-        <button type="button" onClick={openCreate} className="btn-primary">
-          Temsilci ekle
-        </button>
-      </div>
+      <PageHeader
+        eyebrow="Yönetim"
+        title="Temsilciler"
+        description="Şirketteki temsilciler. Ad, kimliğin yerine geçmez."
+        actions={
+          <button type="button" onClick={openCreate} className="btn-primary">
+            Temsilci ekle
+          </button>
+        }
+      />
 
       {pageError ? (
         <p className="mt-4 text-sm text-danger" role="alert">
@@ -206,10 +208,10 @@ export default function RepresentativesPage() {
                     </td>
                     <td className="px-4 py-2">
                       <div className="flex gap-2">
-                        <button type="button" className="rounded-xl border border-line px-2.5 py-1 text-xs" onClick={() => openEdit(item)}>
+                        <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => openEdit(item)}>
                           Düzenle
                         </button>
-                        <button type="button" className="rounded-xl border border-line px-2.5 py-1 text-xs" onClick={() => requestToggle(item)}>
+                        <button type="button" className="btn-ghost h-8 px-2.5 text-xs" onClick={() => requestToggle(item)}>
                           {item.isActive ? "Pasifleştir" : "Aktifleştir"}
                         </button>
                       </div>
@@ -238,7 +240,7 @@ export default function RepresentativesPage() {
               >
                 Onayla
               </button>
-              <button type="button" className="rounded-xl border border-line px-4 py-2 text-sm" onClick={() => setPendingOff(null)}>
+              <button type="button" className="btn-ghost" onClick={() => setPendingOff(null)}>
                 Vazgeç
               </button>
             </div>
@@ -247,12 +249,8 @@ export default function RepresentativesPage() {
       ) : null}
 
       {draft ? (
-        <div className="fixed inset-0 z-30 flex justify-end bg-canvas/60" onMouseDown={() => setDraft(null)}>
-          <form
-            onSubmit={saveDraft}
-            onMouseDown={(event) => event.stopPropagation()}
-            className="glass h-full w-full max-w-md rounded-none border-l p-6"
-          >
+        <div className="drawer-backdrop" onMouseDown={() => setDraft(null)}>
+          <form onSubmit={saveDraft} onMouseDown={(event) => event.stopPropagation()} className="drawer-panel">
             <h2 className="text-base font-semibold">{draft.mode === "create" ? "Yeni temsilci" : "Temsilciyi düzenle"}</h2>
             <p className="mt-2 text-sm text-muted">
               Aynı şirkette aynı ad ikinci kez kaydedilmez. Pasif temsilci yeni yüklemelerde görünmez; eski çağrılardaki adı durur.
@@ -264,7 +262,7 @@ export default function RepresentativesPage() {
               id="rep-name"
               value={draft.fullName}
               onChange={(event) => setDraft({ ...draft, fullName: event.target.value })}
-              className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
+              className="field mt-1"
             />
             <label className="mt-4 block text-sm font-medium" htmlFor="rep-code">
               Sicil numarası
@@ -273,7 +271,7 @@ export default function RepresentativesPage() {
               id="rep-code"
               value={draft.employeeCode}
               onChange={(event) => setDraft({ ...draft, employeeCode: event.target.value })}
-              className="mt-1 w-full rounded-xl border border-line bg-canvas px-3 py-2"
+              className="field mt-1"
             />
             {formError ? (
               <p className="mt-4 text-sm text-danger" role="alert">
@@ -284,7 +282,7 @@ export default function RepresentativesPage() {
               <button type="submit" disabled={saving} className="btn-primary disabled:opacity-60">
                 {saving ? "Kaydediliyor" : "Kaydet"}
               </button>
-              <button type="button" onClick={() => setDraft(null)} className="rounded-xl border border-line px-4 py-2 text-sm">
+              <button type="button" onClick={() => setDraft(null)} className="btn-ghost">
                 İptal
               </button>
             </div>

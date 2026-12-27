@@ -12,11 +12,14 @@ from api.performance import router as performance_router
 from api.public_csat import router as public_csat_router
 from api.questions import router as questions_router
 from api.representatives import router as representatives_router
-from core.config import ensure_audio_dir
+from core.access_log import install_quiet_polling_access_log
+from core.config import ensure_audio_dir, settings
 from core.firebase import init_firebase_for_startup
 from workers.loop import run_worker
 
 logger = logging.getLogger("uvicorn.error")
+
+install_quiet_polling_access_log()
 
 
 @asynccontextmanager
@@ -25,16 +28,21 @@ async def lifespan(_app: FastAPI):
     ensure_audio_dir()
     init_firebase_for_startup()
     stop = asyncio.Event()
-    worker = asyncio.create_task(run_worker(stop))
+    worker: asyncio.Task | None = None
+    if settings.worker_enabled:
+        worker = asyncio.create_task(run_worker(stop))
+    else:
+        logger.info("stage=startup event=worker_disabled")
     try:
         yield
     finally:
         stop.set()
-        worker.cancel()
-        try:
-            await worker
-        except asyncio.CancelledError:
-            pass
+        if worker is not None:
+            worker.cancel()
+            try:
+                await worker
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="CallLens", lifespan=lifespan)

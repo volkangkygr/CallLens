@@ -7,6 +7,7 @@ _ROLE_FIELDS = (
     "firstResponseSeconds",
 )
 _MEASURED_FIELDS = (
+    "recordingDurationSeconds",
     "overlapSeconds",
     "silenceSeconds",
     "longestSilenceSeconds",
@@ -19,6 +20,10 @@ def cleared_talk_metrics() -> dict:
     cleared = {field: None for field in _ROLE_FIELDS}
     cleared.update({field: None for field in _MEASURED_FIELDS})
     return cleared
+
+
+def recording_duration_seconds(segments: list[dict] | None) -> float | None:
+    return _recording_duration(_intervals(segments))
 
 
 def talk_metrics(segments: list[dict] | None, speaker_roles: dict | None) -> dict:
@@ -34,6 +39,7 @@ def talk_metrics(segments: list[dict] | None, speaker_roles: dict | None) -> dic
     metrics = {
         "representativeTalkSeconds": None,
         "customerTalkSeconds": None,
+        "recordingDurationSeconds": _recording_duration(intervals),
         "overlapSeconds": _overlap(unions),
         "silenceSeconds": silence,
         "longestSilenceSeconds": longest,
@@ -58,6 +64,7 @@ def stored_talk_metrics(data: dict | None) -> dict:
     return {
         "representativeTalkSeconds": _optional_seconds(source.get("representativeTalkSeconds")),
         "customerTalkSeconds": _optional_seconds(source.get("customerTalkSeconds")),
+        "recordingDurationSeconds": _optional_seconds(source.get("recordingDurationSeconds")),
         "overlapSeconds": _optional_seconds(source.get("overlapSeconds")),
         "silenceSeconds": _optional_seconds(source.get("silenceSeconds")),
         "longestSilenceSeconds": _optional_seconds(source.get("longestSilenceSeconds")),
@@ -101,6 +108,16 @@ def _union(intervals: list[tuple[float, float]]) -> list[tuple[float, float]]:
 
 def _length(intervals: list[tuple[float, float]]) -> float:
     return sum(end - start for start, end in intervals)
+
+
+def _recording_duration(intervals: list[tuple[float, float, str]]) -> float | None:
+    if not intervals:
+        return None
+    start = min(item[0] for item in intervals)
+    end = max(item[1] for item in intervals)
+    if end <= start:
+        return None
+    return end - start
 
 
 def _silence(intervals: list[tuple[float, float]]) -> tuple[float, float]:

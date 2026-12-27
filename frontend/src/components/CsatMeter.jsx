@@ -42,9 +42,12 @@ export default function CsatMeter({
     );
   }
   if (inline) {
+    const short = formatOneDecimal(average);
     return (
-      <div className="flex items-center gap-2">
-        <span className="text-sm font-medium tabular-nums text-ink">{model.label}</span>
+      <div className="rep-csat-inline flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+        <span className="text-sm font-medium tabular-nums text-ink" title={`${model.label} · ${model.votes}`}>
+          {short}
+        </span>
         <Stars fills={model.fills} />
         <span className="text-xs text-muted">{model.votes}</span>
       </div>

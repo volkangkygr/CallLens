@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+backend/venv/
 env/
 venv/
 ENV/
@@ -235,3 +236,10 @@ backend/storage/
 # Faz 19 baseline backups (transcripts and rubric; no audio)
 backend/benchmark/*.json
 backend/benchmark/asr_eval/
+
+# Yerel TTS test kayıtları (scripts/test-call-audio)
+scripts/test-call-audio/output/
+scripts/test-call-audio/.venv/
+
+# Ekran görüntüleri kaynağı (repoda docs/CallLens_Screens_CompanyA|B.pdf)
+docs/screenshots/

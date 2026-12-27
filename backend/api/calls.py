@@ -1,3 +1,4 @@
+import asyncio
 import logging
 from pathlib import Path
 
@@ -50,7 +51,7 @@ async def get_calls(
     reviewer: MeResponse = Depends(get_current_reviewer),
 ) -> list[CallResponse]:
     try:
-        return list_calls(reviewer.companyId, summary=summary)
+        return await asyncio.to_thread(list_calls, reviewer.companyId, summary=summary)
     except Exception:
         logger.error("errorCategory=call_list_failed")
         raise HTTPException(status_code=503, detail=_UNAVAILABLE) from None
@@ -121,7 +122,7 @@ async def post_calls_batch(
             copy_limited(upload.file, temp_path)
             inspect_audio(temp_path, parsed.extension)
             prepared = prepare_upload(parsed)
-            saved = store_upload(prepared, temp_path)
+            saved = store_upload(prepared, temp_path, batch=True)
             temp_path = None
             queued.append(
                 BulkFileResult(

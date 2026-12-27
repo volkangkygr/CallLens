@@ -3,6 +3,7 @@ import logging
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from firebase_admin import auth
+from google.api_core.exceptions import ResourceExhausted
 
 from core.firebase import init_firebase
 from repositories.reviewers import find_reviewer_by_uid
@@ -30,8 +31,17 @@ async def get_current_reviewer(
         raise HTTPException(status_code=401, detail=_UNAUTHENTICATED)
     try:
         reviewer = find_reviewer_by_uid(uid)
-    except Exception:
-        logger.error("errorCategory=reviewer_lookup_failed")
+    except ResourceExhausted:
+        logger.error("errorCategory=reviewer_lookup_failed firestore=quota_exceeded")
+        raise HTTPException(
+            status_code=503,
+            detail="Veritabanı kotası doldu. Lütfen bir süre sonra tekrar deneyin.",
+        ) from None
+    except Exception as exc:
+        logger.error(
+            "errorCategory=reviewer_lookup_failed exc=%s",
+            type(exc).__name__,
+        )
         raise HTTPException(
             status_code=503,
             detail="İşlem tamamlanamadı. Lütfen tekrar deneyin.",

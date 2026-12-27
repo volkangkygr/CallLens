@@ -15,6 +15,17 @@ class SpeakerRoleAssignment(BaseModel):
     role: Literal["Customer", "Representative", "Unresolved"]
 
 
+class TranscriptCorrection(BaseModel):
+    segmentId: str
+    original: str = Field(description="segment metninde birebir alt dize")
+    corrected: str = Field(description="bağlama göre düzeltilmiş ifade")
+    reason: str = Field(default="", description="Kısa Türkçe gerekçe")
+
+
+class TranscriptCorrectionsOutput(BaseModel):
+    transcriptCorrections: list[TranscriptCorrection] = Field(default_factory=list)
+
+
 class QuestionResult(BaseModel):
     questionId: str
     aiAnswer: Literal["Yes", "No", "Unresolved"]
@@ -28,6 +39,7 @@ class QuestionResult(BaseModel):
 
 class ModelEvaluation(BaseModel):
     speakerRoles: list[SpeakerRoleAssignment]
+    transcriptCorrections: list[TranscriptCorrection] = Field(default_factory=list)
     items: list[QuestionResult]
     sentiment: Literal["positive", "neutral", "negative", "angry"] | None = None
     escalationRisk: bool = False
@@ -45,6 +57,13 @@ class ModelEvaluation(BaseModel):
     @classmethod
     def _optional_escalation(cls, value: object) -> bool:
         return value is True
+
+
+class PreparedTranscriptCorrection(NamedTuple):
+    segment_id: str
+    original: str
+    corrected: str
+    reason: str
 
 
 class PreparedItem(NamedTuple):
@@ -67,3 +86,6 @@ class PreparedEvaluation(NamedTuple):
     sentiment: str | None = None
     escalation_risk: bool = False
     knockout_failed: bool = False
+    evaluation_model: str = ""
+    evaluation_fallback_used: bool = False
+    transcript_corrections: tuple[PreparedTranscriptCorrection, ...] = ()

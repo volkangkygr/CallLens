@@ -6,7 +6,7 @@ export default function CommandPalette({ open, onClose }) {
   const navigate = useNavigate();
   const inputRef = useRef(null);
   const [query, setQuery] = useState("");
-  const [catalog, setCatalog] = useState(readCatalog);
+  const [catalog, setCatalog] = useState(() => readCatalog());
   const [active, setActive] = useState(0);
   const items = useMemo(() => paletteItems(query, catalog), [query, catalog]);
   const activeIndex = items.length === 0 ? 0 : Math.min(active, items.length - 1);
@@ -61,12 +61,12 @@ export default function CommandPalette({ open, onClose }) {
   const activeId = items[activeIndex]?.id ?? "";
 
   return (
-    <div className="fixed inset-0 z-40 grid place-items-start justify-center bg-canvas/50 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
+    <div className="fixed inset-0 z-40 grid place-items-start justify-center bg-canvas/55 px-4 pt-[12vh] backdrop-blur-sm" onMouseDown={onClose}>
       <div
         role="dialog"
         aria-modal="true"
         aria-label="Komut paleti"
-        className="glass w-full max-w-xl overflow-hidden rounded-3xl"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-line bg-[var(--glass-bg-strong)] shadow-[var(--glass-shadow)]"
         onMouseDown={(event) => event.stopPropagation()}
         onKeyDown={onKeyDown}
       >
@@ -94,13 +94,13 @@ export default function CommandPalette({ open, onClose }) {
                   role="option"
                   aria-selected={index === activeIndex}
                   className={`flex w-full items-baseline justify-between px-4 py-2 text-left text-sm ${
-                    index === activeIndex ? "bg-accent text-accent-ink" : "text-ink"
+                    index === activeIndex ? "bg-raised text-ink" : "text-ink"
                   }`}
                   onMouseEnter={() => setActive(index)}
                   onClick={() => choose(item)}
                 >
                   <span>{item.label}</span>
-                  {item.hint ? <span className={index === activeIndex ? "text-accent-ink" : "text-muted"}>{item.hint}</span> : null}
+                  {item.hint ? <span className="text-muted">{item.hint}</span> : null}
                 </button>
               </li>
             ))

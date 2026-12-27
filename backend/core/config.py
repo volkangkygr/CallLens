@@ -15,10 +15,28 @@ class Settings(BaseSettings):
 
     firebase_service_account_path: str = "serviceAccountKey.json"
     gemini_api_key: str = ""
-    gemini_model: str = "gemini-3.5-flash"
+    gemini_model: str = "gemini-3.5-flash-lite"
     gemini_timeout_seconds: int = 120
     hf_token: str = ""
     address_question_ids: str = "S-001,S-003"
+    asr_provider: str = "groq_with_mlx_fallback"
+    groq_api_key: str = ""
+    groq_asr_model: str = "whisper-large-v3"
+    groq_chat_model: str = "openai/gpt-oss-120b"
+    groq_chat_fallback_model: str = "qwen/qwen3.8-27b"
+    groq_asr_timeout: int = 300
+    groq_max_429_retries: int = 3
+    groq_use_word_timestamps: bool = True
+    groq_prompt: str = ""
+    speech_legacy_clip_mode: bool = False
+    enable_llm_transcript_refinement: bool = False
+    transcript_refinement_timeout_seconds: int = 30
+    transcript_refinement_budget_seconds: int = 100
+    evaluation_gemini_timeout_seconds: int = 30
+    evaluation_gemini_budget_seconds: int = 150
+    worker_enabled: bool = True
+    worker_idle_seconds: int = 10
+    worker_claim_backoff_seconds: int = 15
 
     def service_account_file(self) -> Path:
         path = Path(self.firebase_service_account_path)
@@ -93,6 +111,11 @@ TURN_PAD_S = 0.08
 GEMINI_MODEL_FALLBACKS = (
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
+    "gemini-3.6-flash",
+)
+TRANSCRIPT_REFINEMENT_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
 )
 TURN_SILENCE_RMS = 0.01
@@ -102,6 +125,12 @@ TURN_CHUNK_MAX_S = 22.0
 GEMINI_THINKING_LEVEL = "LOW"
 AUDIO_SAMPLE_RATE = 16000
 AUDIO_FILTER = "highpass=f=80,lowpass=f=7500,loudnorm=I=-16:TP=-1.5:LRA=11"
+# Groq yüklemesi: destekli format ve ≤25 MB ise orijinal dosya; aksi halde tek parça sıkıştırma.
+GROQ_MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+GROQ_DIRECT_UPLOAD_SUFFIXES = frozenset(
+    {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm"}
+)
+GROQ_UPLOAD_BITRATE = "64k"
 
 
 def ensure_audio_dir() -> Path:

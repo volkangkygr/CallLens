@@ -1,31 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
-import { RefreshCw } from "lucide-react";
+import { Link, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { ChevronDown, RefreshCw, Sparkles } from "lucide-react";
 import { apiRequest } from "../api";
-import { publishCatalog, readCatalog, subscribeCatalog } from "../catalog";
+import { publishCatalog, subscribeCatalog } from "../catalog";
 import { downloadCsv, performanceToCsv } from "../csvExport";
 import AnimatedNumber from "../components/AnimatedNumber";
 import CsatMeter from "../components/CsatMeter";
-import DotRow from "../components/DotRow";
+import RepresentativePerformanceChart, {
+  RepresentativeCallScores,
+} from "../components/RepresentativePerformanceChart";
 import ScoreMeter from "../components/ScoreMeter";
+import InfoTip from "../components/InfoTip";
+import PageHeader from "../components/PageHeader";
+import PanelHeading from "../components/PanelHeading";
 import Skeleton from "../components/Skeleton";
 import {
   REPORT_EMPTY,
+  clampIsoDayToToday,
   criterionHeadline,
   criterionMarked,
-  formatDeviation,
   formatPercent,
   formatScore,
-  formatSeconds,
-  formatSummaryClipboard,
-  knockoutCount,
+  formatMinutesSeconds,
   placeUnscoredLast,
   rollingRange,
   rubricBarPercent,
   sameIdentity,
   shareOfCount,
   sortCriteria,
+  scoreThreshold,
   targetGapSentence,
+  todayIsoDay,
 } from "../present";
 
 const POLL_MS = 15000;
@@ -45,8 +50,7 @@ export default function PerformancePage() {
   const [coachingError, setCoachingError] = useState("");
   const [coachingBusy, setCoachingBusy] = useState(false);
   const [questions, setQuestions] = useState([]);
-  const [catalogCalls, setCatalogCalls] = useState(() => readCatalog().calls);
-  const [copyNotice, setCopyNotice] = useState("");
+  const [catalogCalls, setCatalogCalls] = useState([]);
   const refreshRef = useRef(() => {});
 
   function setRepresentativeId(value) {
@@ -56,9 +60,15 @@ export default function PerformancePage() {
     } else {
       next.delete("representativeId");
     }
-    setParams(next);
+    setParams(next, { replace: true });
     setCoaching(null);
     setCoachingError("");
+  }
+
+  function clearPerformanceFilters() {
+    setDateFrom("");
+    setDateTo("");
+    setRepresentativeId("");
   }
 
   useEffect(() => subscribeCatalog((snapshot) => setCatalogCalls(snapshot.calls)), []);
@@ -96,6 +106,8 @@ export default function PerformancePage() {
     let requestId = 0;
     let inFlight = false;
     let timer = 0;
+    let controller = null;
+    const skeleton = report === null;
 
     function performancePath(includeCriteria) {
       const query = new URLSearchParams();
@@ -119,6 +131,9 @@ export default function PerformancePage() {
       if (inFlight && !showLoading && !notifyError) {
         return Promise.resolve();
       }
+      controller?.abort();
+      controller = new AbortController();
+      const { signal } = controller;
       const id = ++requestId;
       inFlight = true;
       if (showLoading) {
@@ -126,7 +141,7 @@ export default function PerformancePage() {
       }
       return user
         .getIdToken()
-        .then((token) => apiRequest(performancePath(includeCriteria), { token }))
+        .then((token) => apiRequest(performancePath(includeCriteria), { token, signal }))
         .then((body) => {
           if (!active || id !== requestId) {
             return;
@@ -140,6 +155,9 @@ export default function PerformancePage() {
           });
         })
         .catch((error) => {
+          if (error?.name === "AbortError") {
+            return;
+          }
           if (!active || id !== requestId) {
             return;
           }
@@ -177,9 +195,18 @@ export default function PerformancePage() {
       }, POLL_MS);
     }
 
+    function loadWithCriteria(options) {
+      return load(false, options).then(() => {
+        if (active) {
+          return load(true, options);
+        }
+        return undefined;
+      });
+    }
+
     function onVisibility() {
       if (document.visibilityState === "visible") {
-        load(true);
+        loadWithCriteria({ notifyError: true });
         startPolling();
         return;
       }
@@ -188,24 +215,40 @@ export default function PerformancePage() {
 
     refreshRef.current = () => {
       setRefreshing(true);
-      Promise.resolve(load(true, { notifyError: true })).finally(() => {
+      loadWithCriteria({ notifyError: true }).finally(() => {
         if (active) {
           setRefreshing(false);
         }
       });
     };
 
-    load(true, { showLoading: true });
+    if (!skeleton) {
+      setRefreshing(true);
+    }
+    load(false, { showLoading: skeleton })
+      .then(() => {
+        if (active) {
+          return load(true);
+        }
+        return undefined;
+      })
+      .finally(() => {
+        if (active && !skeleton) {
+          setRefreshing(false);
+        }
+      });
     startPolling();
     document.addEventListener("visibilitychange", onVisibility);
     return () => {
       active = false;
+      controller?.abort();
       stopPolling();
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [user, representativeId, dateFrom, dateTo]);
 
   const selected = report?.representatives.find((item) => item.representativeId === representativeId);
+  const repFilterActive = Boolean(representativeId && selected);
   const questionText = useMemo(() => {
     const map = new Map();
     for (const question of questions) {
@@ -228,26 +271,6 @@ export default function PerformancePage() {
     () => placeUnscoredLast(report?.representatives ?? []),
     [report],
   );
-  const violations = knockoutCount(catalogCalls, {
-    representativeId,
-    dateFrom,
-    dateTo,
-  });
-
-  async function copySummary() {
-    const text = formatSummaryClipboard(
-      { ...report, criteria },
-      { knockoutCount: violations },
-    );
-    try {
-      await navigator.clipboard.writeText(text);
-      setCopyNotice("Panoya kopyalandı");
-    } catch {
-      setCopyNotice("Kopyalanamadı");
-    }
-    window.setTimeout(() => setCopyNotice(""), 2000);
-  }
-
   async function requestCoaching(repId) {
     setCoachingBusy(true);
     setCoachingError("");
@@ -279,16 +302,20 @@ export default function PerformancePage() {
 
   return (
     <section>
-      <h1>Performans</h1>
-      <p className="mt-1 text-sm text-muted">Kesinleşti durumundaki çağrıların ortalaması. CSAT puana girmez.</p>
-      <div className="glass mt-4 flex flex-wrap items-center gap-2 rounded-3xl px-3 py-3">
+      <PageHeader
+        eyebrow="İnceleme"
+        title="Performans"
+        description="Tamamlanmış ve kesinleşmiş çağrılardan hesaplanan kalite ortalaması. Müşteri oyu (CSAT) bu puana karışmaz."
+      />
+      <div className="filter-surface mt-2 flex flex-wrap items-center gap-2">
         <label className="flex h-10 items-center gap-2 rounded-xl border border-line bg-canvas px-3 text-xs text-muted" htmlFor="performance-from">
           Başlangıç
           <input
             id="performance-from"
             type="date"
             value={dateFrom}
-            onChange={(event) => setDateFrom(event.target.value)}
+            max={todayIsoDay()}
+            onChange={(event) => setDateFrom(clampIsoDayToToday(event.target.value))}
             className="bg-transparent text-sm text-ink"
           />
         </label>
@@ -298,26 +325,30 @@ export default function PerformancePage() {
             id="performance-to"
             type="date"
             value={dateTo}
-            onChange={(event) => setDateTo(event.target.value)}
+            max={todayIsoDay()}
+            onChange={(event) => setDateTo(clampIsoDayToToday(event.target.value))}
             className="bg-transparent text-sm text-ink"
           />
         </label>
         <label className="sr-only" htmlFor="representative">
           Temsilci
         </label>
-        <select
-          id="representative"
-          value={representativeId}
-          onChange={(event) => setRepresentativeId(event.target.value)}
-          className="h-10 rounded-xl border border-line bg-canvas px-3 text-sm text-ink"
-        >
-          <option value="">Tüm şirket</option>
-          {(report?.representatives ?? []).map((item) => (
-            <option key={item.representativeId} value={item.representativeId}>
-              {sameIdentity(item.name, item.representativeId) ? item.name : `${item.name} (${item.representativeId})`}
-            </option>
-          ))}
-        </select>
+        <div className="select-control">
+          <select
+            id="representative"
+            value={representativeId}
+            onChange={(event) => setRepresentativeId(event.target.value)}
+            className="field control h-10 min-w-[10.5rem] text-sm"
+          >
+            <option value="">Tüm şirket</option>
+            {(report?.representatives ?? []).map((item) => (
+              <option key={item.representativeId} value={item.representativeId}>
+                {sameIdentity(item.name, item.representativeId) ? item.name : `${item.name} (${item.representativeId})`}
+              </option>
+            ))}
+          </select>
+          <ChevronDown className="select-chevron" aria-hidden="true" />
+        </div>
         <button
           type="button"
           className={`chip h-10 px-3 text-sm ${dateFrom === week.from && dateTo === week.to ? "is-on" : ""}`}
@@ -348,14 +379,7 @@ export default function PerformancePage() {
         >
           Tüm Zamanlar
         </button>
-        <button
-          type="button"
-          onClick={() => {
-            setDateFrom("");
-            setDateTo("");
-          }}
-          className="btn-ghost h-10"
-        >
+        <button type="button" onClick={clearPerformanceFilters} className="btn-ghost h-10">
           Temizle
         </button>
         <button
@@ -363,7 +387,7 @@ export default function PerformancePage() {
           onClick={() => refreshRef.current()}
           disabled={refreshing}
           aria-label="Yenile"
-          className="grid size-10 place-items-center rounded-full border border-line text-ink disabled:opacity-60"
+          className="icon-btn size-10 disabled:opacity-60"
         >
           <RefreshCw size={16} aria-hidden="true" />
         </button>
@@ -381,20 +405,25 @@ export default function PerformancePage() {
       {loading ? <Skeleton /> : null}
 
       {!loading && report ? (
-        <div className="mt-6 flex flex-col gap-6">
-          <section className="stagger grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)]">
-            <article className="glass glass-card rounded-3xl p-5">
-              <div className="flex items-start justify-between gap-3">
-                <p className="text-xs text-muted">Şirket ortalaması</p>
-                <button type="button" className="btn-ghost h-10" onClick={copySummary}>
-                  Özeti kopyala
-                </button>
-              </div>
-              {copyNotice ? (
-                <p className="mt-2 text-sm text-ink" role="status">
-                  {copyNotice}
-                </p>
-              ) : null}
+        <div
+          className={`mt-6 flex flex-col gap-6 transition-opacity duration-150 ${refreshing ? "pointer-events-none opacity-60" : ""}`}
+          aria-busy={refreshing}
+        >
+          {repFilterActive && selected ? (
+            <div className="rounded-xl border border-line bg-canvas px-4 py-3 text-sm text-ink">
+              <span className="font-medium">Temsilci filtresi aktif:</span> {selected.name}
+            </div>
+          ) : null}
+
+          <section className="grid gap-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,0.8fr)]">
+            <article className="panel glass-card p-5">
+              <PanelHeading
+                as="p"
+                title="Şirket ortalaması"
+                titleClassName="text-xs font-medium text-muted"
+                badge={repFilterActive ? <CompanyScopeBadge /> : null}
+                tip="Seçtiğiniz tarihlerdeki kesin kalite puanlarının ortalaması."
+              />
               <div className="mt-2">
                 <ScoreMeter score={report.companyAverage} empty={REPORT_EMPTY} hero colored target={85} />
               </div>
@@ -403,78 +432,152 @@ export default function PerformancePage() {
               ) : null}
               <p className="mt-2 text-xs text-muted">{report.companyEligibleCallCount} kesin değerlendirme</p>
             </article>
-            <article className="glass glass-card flex flex-col justify-between rounded-3xl p-5">
-              <p className="text-xs text-muted">Ortalama CSAT</p>
+            <article className="panel glass-card flex flex-col justify-between p-5">
+              <PanelHeading
+                as="p"
+                title="Ortalama CSAT"
+                titleClassName="text-xs font-medium text-muted"
+                badge={repFilterActive ? <CompanyScopeBadge /> : null}
+                tip="Müşteri memnuniyet oylarının ortalaması (1–5)."
+              />
               <div className="mt-3">
                 <CsatMeter
                   average={report.companyCsatAverage}
                   voteCount={report.companyCsatVoteCount}
                   empty={REPORT_EMPTY}
-                  showSample
                 />
               </div>
               <p className="mt-2 text-xs text-muted">{report.companyCsatRatedCallCount ?? 0} oylu çağrı</p>
-              <p className={`mt-4 text-sm ${(report.companyCsatMismatchCount ?? 0) > 0 ? "text-warning" : "text-muted"}`}>
-                Rubrik–CSAT uyumsuzluğu{" "}
-                <AnimatedNumber value={report.companyCsatMismatchCount ?? 0} format={(value) => String(Math.round(value))} className="font-semibold text-ink" />
-                {shareOfCount(report.companyCsatMismatchCount ?? 0, report.companyEligibleCallCount) !== null ? (
-                  <span className="font-semibold text-ink">
-                    {" "}
-                    ({formatPercent(shareOfCount(report.companyCsatMismatchCount ?? 0, report.companyEligibleCallCount))})
-                  </span>
+              <div className="mt-4">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <MetricHint
+                    label="Rubrik–CSAT uyumsuzluğu"
+                    tip="Kalite puanı ile müşteri oyunun uyuşmadığı çağrılar."
+                    labelClassName={(report.companyCsatMismatchCount ?? 0) > 0 ? "text-warning text-sm" : "text-muted text-sm"}
+                    tipAlign="end"
+                    tipPlacement="below"
+                  />
+                </div>
+                <p className={`mt-1 text-sm ${(report.companyCsatMismatchCount ?? 0) > 0 ? "text-warning" : "text-muted"}`}>
+                  <AnimatedNumber
+                    value={report.companyCsatMismatchCount ?? 0}
+                    format={(value) => String(Math.round(value))}
+                    className="font-semibold text-ink"
+                  />
+                  {shareOfCount(report.companyCsatMismatchCount ?? 0, report.companyEligibleCallCount) !== null ? (
+                    <span className="font-semibold text-ink">
+                      {" "}
+                      ({formatPercent(shareOfCount(report.companyCsatMismatchCount ?? 0, report.companyEligibleCallCount))})
+                    </span>
+                  ) : null}
+                </p>
+                {report.companyEligibleCallCount > 0 ? (
+                  <p className="mt-0.5 text-[11px] text-muted">
+                    {report.companyCsatMismatchCount ?? 0}/{report.companyEligibleCallCount} çağrı
+                  </p>
                 ) : null}
-              </p>
+              </div>
             </article>
           </section>
 
-          {selected ? (
+          {report.calibrationCallCount > 0 ? (
             <section className="panel p-4">
-              <p className="text-xs text-muted">Seçili temsilci</p>
-              <div className="mt-2 flex flex-wrap items-end justify-between gap-4">
-                <ScoreMeter score={selected.average} empty={REPORT_EMPTY} colored target={85} />
-                <CsatMeter average={selected.csatAverage} voteCount={selected.csatVoteCount} showSample />
+              <PanelHeading
+                title="Kalibrasyon"
+                titleClassName="text-sm font-semibold"
+                badge={repFilterActive ? <CompanyScopeBadge /> : null}
+                tip="Yapay zekâ önerileri ile düzeltmelerinizin özeti."
+              />
+              <div className="mt-4 grid gap-6 sm:grid-cols-2">
+                <div className="rounded-xl border border-line bg-canvas/60 px-4 py-3">
+                  <MetricHint
+                    label="Karar uyum oranı"
+                    tip="Düzeltmediğiniz maddelerde yapay zekâ ile örtüşme oranı."
+                    tipAlign="start"
+                  />
+                  <p
+                    className={`mt-2 text-2xl font-semibold tabular-nums ${calibrationAgreementTone(report.decisionAgreementRate)}`}
+                  >
+                    {report.calibrationCallCount > 0 ? formatPercent(report.decisionAgreementRate) : "Ölçüm yok"}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-line bg-canvas/60 px-4 py-3">
+                  <MetricHint
+                    label="Değiştirilen madde sayısı"
+                    tip="Yapay zekâdan farklı işaretlediğiniz madde sayısı."
+                    tipAlign="start"
+                  />
+                  <p className="mt-2 text-2xl font-semibold tabular-nums text-ink">
+                    {report.calibrationCallCount > 0 ? report.changedItemCount : "Ölçüm yok"}
+                  </p>
+                </div>
               </div>
-              <p className="mt-2 text-xs text-muted">{selected.eligibleCallCount} kesin değerlendirme</p>
             </section>
-          ) : null}
-
-          {representativeId ? (
+          ) : (
             <section className="panel p-4">
-              <h2 className="text-base font-semibold">AI Koçluk Özeti</h2>
-              <p className="mt-1 text-sm text-muted">
-                Seçili temsilcinin son kesin çağrılarından kısa bir koçluk notu üretir. Kayıtlar değişmediyse önceki not gösterilir.
-              </p>
-              <button
-                type="button"
-                onClick={() => requestCoaching(representativeId)}
-                disabled={coachingBusy}
-                className="btn-primary mt-3 disabled:opacity-60"
-              >
-                {coachingBusy ? "Oluşturuluyor" : "AI Koçluk Özeti Oluştur"}
-              </button>
+              <PanelHeading
+                title="Kalibrasyon"
+                titleClassName="text-sm font-semibold"
+                badge={repFilterActive ? <CompanyScopeBadge /> : null}
+                tip="Yapay zekâ önerileri ile düzeltmelerinizin özeti."
+              />
+              <p className="mt-3 text-sm text-muted">Ölçüm yok</p>
+            </section>
+          )}
+
+          {repFilterActive && selected ? (
+            <section className="panel p-4">
+              <PanelHeading
+                title="AI Koçluk Özeti"
+                titleClassName="text-sm font-semibold"
+                tip="Sık görülen zayıf noktalar için kısa gelişim önerileri."
+              />
               {coachingError ? (
                 <p className="mt-3 text-sm text-danger" role="alert">
                   {coachingError}
                 </p>
               ) : null}
               {coaching ? (
-                <div className="mt-3">
-                  <ul className="list-disc space-y-1 pl-5 text-sm">
-                    {coaching.actions.map((action) => (
-                      <li key={action}>{action}</li>
-                    ))}
-                  </ul>
-                  <p className="mt-2 text-xs text-muted">
-                    {coaching.cached ? "Kayıtlı özet" : "Yeni özet"} · {coaching.coachingSourceCallIds.length} çağrı
-                  </p>
-                </div>
-              ) : null}
+                <>
+                  <CoachingSummaryCard coaching={coaching} representativeName={selected.name} />
+                  <button
+                    type="button"
+                    onClick={() => requestCoaching(representativeId)}
+                    disabled={coachingBusy}
+                    className="btn-ghost mt-3 h-9 disabled:opacity-60"
+                  >
+                    {coachingBusy ? "Yenileniyor…" : "Özeti yenile"}
+                  </button>
+                </>
+              ) : coachingBusy ? (
+                <p className="mt-3 text-sm text-muted">Oluşturuluyor…</p>
+              ) : coachingError ? null : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => requestCoaching(representativeId)}
+                    disabled={coachingBusy}
+                    className="btn-primary mt-3 disabled:opacity-60"
+                  >
+                    Koçluk planı oluştur
+                  </button>
+                  <p className="mt-3 text-sm text-muted">{selected.name} için koçluk önerisi üretmek üzere tıklayın.</p>
+                </>
+              )}
             </section>
           ) : null}
 
-          <section className="panel rounded-3xl p-4">
-            <h2 className="text-base font-semibold">Ölçüt Çubukları</h2>
-            <p className="mt-1 text-xs text-muted">En zayıf ölçütler</p>
+          <section className="panel p-4">
+            <PanelHeading
+              title="Soru başına puan"
+              titleClassName="text-base font-semibold"
+              tip="Her soru için Evet yanıtının yüzdesi."
+            />
+            <p className="mt-1 text-sm text-muted">
+              {repFilterActive && selected
+                ? `${selected.eligibleCallCount} kesin çağrı üzerinden`
+                : `Tüm şirket — ${report.companyEligibleCallCount} kesin çağrı`}
+            </p>
             {criteria.length === 0 ? (
               <p className="mt-3 text-sm text-muted">{REPORT_EMPTY}</p>
             ) : (
@@ -482,142 +585,300 @@ export default function PerformancePage() {
             )}
           </section>
 
-          <section className="panel p-4">
-            <div className="flex items-center justify-between gap-4">
-              <div>
-                <h2 className="text-base font-semibold">Temsilciler</h2>
-                <p className="mt-1 text-xs text-muted">Çubuk kalite ortalamasıdır. İşaret 85,0 hedeftir. Yıldızlar müşteri puanıdır.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => downloadCsv("performans-temsilciler.csv", performanceToCsv(report.representatives))}
-                disabled={report.representatives.length === 0}
-                className="rounded-xl border border-line px-4 py-2 text-sm disabled:opacity-60"
-              >
-                CSV indir
-              </button>
-            </div>
+          <section className="panel overflow-visible p-4">
+            <PanelHeading
+              title="Temsilciler"
+              titleClassName="text-base font-semibold"
+              tip="Temsilci ortalamaları; satıra tıklayınca filtrelenir."
+              actions={
+                <button
+                  type="button"
+                  onClick={() => downloadCsv("performans-temsilciler.csv", performanceToCsv(report.representatives))}
+                  disabled={report.representatives.length === 0}
+                  className="btn-ghost h-10 disabled:opacity-60"
+                >
+                  CSV indir
+                </button>
+              }
+            />
             {report.representatives.length === 0 ? (
               <p className="mt-3 text-sm text-muted">{REPORT_EMPTY}</p>
             ) : (
-              <div className="mt-3 overflow-x-auto">
-                <table className="min-w-full text-left text-sm">
-                  <thead className="border-b border-line text-xs text-muted">
-                    <tr>
-                      <th className="py-2 pr-4 font-medium">Temsilci</th>
-                      <th className="py-2 pr-4 font-medium">Uygun çağrı</th>
-                      <th className="py-2 pr-4 font-medium">Ortalama</th>
-                      <th className="py-2 pr-4 font-medium">Ort. CSAT</th>
-                      <th className="py-2 font-medium">Uyumsuzluk</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {representativeRows.map((item) => {
-                      const empty = typeof item.average !== "number";
-                      return (
-                        <tr
-                          key={item.representativeId}
-                          role="link"
-                          tabIndex={0}
-                          className={`cursor-pointer border-b border-line last:border-0 ${
-                            empty ? "opacity-50" : ""
-                          } ${item.representativeId === representativeId ? "bg-raised" : ""}`}
-                          onClick={() => navigate(`/calls?representativeId=${encodeURIComponent(item.representativeId)}`)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" || event.key === " ") {
-                              event.preventDefault();
-                              navigate(`/calls?representativeId=${encodeURIComponent(item.representativeId)}`);
-                            }
-                          }}
-                        >
-                          <td className="py-2 pr-4">
-                            <p>{item.name}</p>
-                            {empty || sameIdentity(item.name, item.representativeId) ? null : (
-                              <span className="mt-0.5 block text-xs text-muted">{item.representativeId}</span>
-                            )}
-                          </td>
-                          <td className="py-2 pr-4 tabular-nums">{empty ? "—" : item.eligibleCallCount}</td>
-                          <td className="py-2 pr-4">
-                            {empty ? "—" : <ScoreMeter score={item.average} empty="—" inline colored target={85} />}
-                          </td>
-                          <td className="py-2 pr-4">
-                            {empty ? "—" : <CsatMeter average={item.csatAverage} voteCount={item.csatVoteCount} empty="—" />}
-                          </td>
-                          <td className="py-2 tabular-nums">
-                            {empty
-                              ? "—"
-                              : `${item.csatMismatchCount ?? 0}${
-                                  shareOfCount(item.csatMismatchCount ?? 0, item.eligibleCallCount) !== null
-                                    ? ` (${formatPercent(shareOfCount(item.csatMismatchCount ?? 0, item.eligibleCallCount))})`
-                                    : ""
-                                }`}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              <RepresentativePerformanceChart
+                rows={representativeRows}
+                activeId={representativeId}
+                onSelect={(id) => setRepresentativeId(representativeId === id ? "" : id)}
+                onOpenCalls={(id) => navigate(`/calls?representativeId=${encodeURIComponent(id)}`)}
+              />
             )}
+            {representativeId && chartCalls.length > 0 ? (
+              <RepresentativeCallScores calls={chartCalls} representativeName={selected?.name} />
+            ) : null}
           </section>
 
-          <section className="panel p-4">
-            <h2 className="text-base font-semibold">Çağrı puanları</h2>
-            {report.calls.length === 0 ? (
-              <p className="mt-3 text-sm text-muted">{REPORT_EMPTY}</p>
-            ) : (
-              <DotRow calls={chartCalls} />
-            )}
-          </section>
-
-          <details className="panel p-4">
-            <summary className="cursor-pointer text-base font-semibold">Sistem & Kalibrasyon Ölçümü</summary>
-            <p className="mt-2 max-w-3xl text-sm text-muted">
-              Kesinleşti durumundaki çağrıların karar uyumu ve işlem süresi. Bu sayılar kalite puanına girmez.
-            </p>
-            <div className="mt-4 grid gap-4 sm:grid-cols-3">
+          <section className="panel overflow-visible p-4">
+            <PanelHeading
+              title="İşlem süresi"
+              titleClassName="text-base font-semibold"
+              badge={repFilterActive ? <CompanyScopeBadge /> : null}
+              tip="Kayıt süresi ve sistemde işlenme süresi."
+            />
+            <div className="mt-4 grid gap-4 sm:grid-cols-3 sm:items-start">
               <div>
-                <p className="text-xs text-muted">Karar uyum oranı</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.calibrationCallCount > 0 ? formatPercent(report.decisionAgreementRate) : "Ölçüm yok"}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted">Değiştirilen madde sayısı</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.calibrationCallCount > 0 ? report.changedItemCount : "Ölçüm yok"}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted">Ortalama puan sapması</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.calibrationCallCount > 0 ? formatDeviation(report.averageScoreDeviation) : "Ölçüm yok"}
-                </p>
-              </div>
-              <div>
-                <p className="text-xs text-muted">Ölçülen çağrı</p>
+                <MetricHint
+                  label="Ölçülen çağrı"
+                  tip="Süre kaydı olan çağrı sayısı."
+                  tipAlign="start"
+                />
                 <p className="mt-1 text-xl font-semibold tabular-nums">
                   {report.measuredCallCount > 0 ? report.measuredCallCount : "Ölçüm yok"}
                 </p>
               </div>
-              <div>
-                <p className="text-xs text-muted">Medyan aktif işlem süresi</p>
+              <div className="text-center">
+                <MetricHint
+                  label="Ortalama çağrı uzunluğu"
+                  tip="Seçtiğiniz tarihlerdeki çağrı kayıtlarının ortalama süresi."
+                  tipAlign="center"
+                  className="justify-center"
+                />
                 <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.measuredCallCount > 0 ? formatSeconds(report.medianActiveSeconds) : "Ölçüm yok"}
+                  {report.recordingMeasuredCallCount > 0
+                    ? formatMinutesSeconds(report.averageRecordingDurationSeconds)
+                    : "Ölçüm yok"}
                 </p>
               </div>
-              <div>
-                <p className="text-xs text-muted">15 dakikayı aşan işlem</p>
-                <p className="mt-1 text-xl font-semibold tabular-nums">
-                  {report.measuredCallCount > 0 ? `${report.nfr10ExceededCount} / ${report.measuredCallCount}` : "Ölçüm yok"}
+              <div className="sm:text-right">
+                <MetricHint
+                  label="Ortalama işlem süresi"
+                  tip="Seçtiğiniz tarihlerde çağrıların sistemde işlenmesinin ortalama süresi."
+                  tipAlign="end"
+                  className="sm:justify-end"
+                />
+                <p
+                  className={`mt-1 text-xl font-semibold tabular-nums ${processingActiveTone(
+                    report.averageActiveSeconds,
+                    report.averageRecordingDurationSeconds,
+                  )}`}
+                >
+                  {report.measuredCallCount > 0 ? formatMinutesSeconds(report.averageActiveSeconds) : "Ölçüm yok"}
                 </p>
               </div>
             </div>
-            <p className="mt-3 text-xs text-muted">15 dakikayı aşan işlemler ayrıca sayılır. Süre puana girmez.</p>
-          </details>
+          </section>
         </div>
       ) : null}
     </section>
+  );
+}
+
+function CompanyScopeBadge() {
+  return (
+    <span className="scope-badge" title="Tüm şirket (temsilci filtresinden bağımsız).">
+      Şirket geneli
+    </span>
+  );
+}
+
+function processingActiveTone(activeSeconds, recordingSeconds) {
+  if (
+    typeof activeSeconds !== "number" ||
+    typeof recordingSeconds !== "number" ||
+    Number.isNaN(activeSeconds) ||
+    Number.isNaN(recordingSeconds) ||
+    recordingSeconds <= 0
+  ) {
+    return "";
+  }
+  return activeSeconds < recordingSeconds ? "text-positive" : "";
+}
+
+function MetricHint({
+  label,
+  tip,
+  labelClassName = "text-muted",
+  tipAlign = "start",
+  tipPlacement = "above",
+  className = "",
+}) {
+  return (
+    <div className={`flex items-center gap-1.5 ${className}`.trim()}>
+      <p className={`text-xs ${labelClassName}`}>{label}</p>
+      <InfoTip label={label} align={tipAlign} placement={tipPlacement}>
+        {tip}
+      </InfoTip>
+    </div>
+  );
+}
+
+function calibrationAgreementTone(rate) {
+  const tone = scoreThreshold(rate);
+  if (tone === "success") {
+    return "text-positive";
+  }
+  if (tone === "warning") {
+    return "text-warning";
+  }
+  if (tone === "danger") {
+    return "text-danger";
+  }
+  return "text-ink";
+}
+
+function coachingNoticeText(coaching) {
+  if (!coaching) {
+    return null;
+  }
+  const kind = coaching.noticeKind;
+  if (kind && kind !== "none") {
+    return typeof coaching.coachingSummary === "string" ? coaching.coachingSummary.trim() || null : null;
+  }
+  if (coaching.diagnosis || (Array.isArray(coaching.actions) && coaching.actions.length > 0)) {
+    return null;
+  }
+  const text = coaching.coachingSummary;
+  return typeof text === "string" && text.trim() ? text.trim() : null;
+}
+
+function coachingStatCaption(item) {
+  if (item.yesCount > item.noCount) {
+    return `${item.yesCount} Evet`;
+  }
+  if (item.noCount > item.yesCount) {
+    return `${item.noCount} Hayır`;
+  }
+  if (item.noCount > 0) {
+    return `${item.noCount} Hayır`;
+  }
+  return `${item.yesCount} Evet`;
+}
+
+function coachingStatChipTone(item) {
+  if (item.yesCount > item.noCount) {
+    return "strength";
+  }
+  if (item.noCount > item.yesCount) {
+    return "growth";
+  }
+  return "neutral";
+}
+
+function CoachingStatGroups({ stats }) {
+  const growth = stats.filter((item) => item.noCount > item.yesCount);
+  const strength = stats.filter((item) => item.yesCount > item.noCount);
+  const neutral = stats.filter((item) => item.noCount === item.yesCount && item.noCount > 0);
+  return (
+    <div className="coaching-card__stat-groups">
+      {growth.length > 0 ? (
+        <CoachingStatRow label="Gelişim alanı" items={growth} />
+      ) : null}
+      {neutral.length > 0 ? <CoachingStatRow label="Takip edilen" items={neutral} /> : null}
+      {strength.length > 0 ? <CoachingStatRow label="Güçlü yön" items={strength} /> : null}
+    </div>
+  );
+}
+
+function CoachingStatRow({ label, items }) {
+  return (
+    <div className="coaching-card__stat-row">
+      <p className="coaching-card__stat-heading">{label}</p>
+      <ul className="coaching-card__chips">
+        {items.map((item) => {
+          const chipTone = coachingStatChipTone(item);
+          const tip = `${item.shortLabel}: ${item.noCount} hayır, ${item.yesCount} evet`;
+          return (
+            <li
+              key={`${label}-${item.shortLabel}-${item.noCount}-${item.yesCount}`}
+              className={`coaching-card__chip coaching-card__chip--${chipTone}`}
+              title={tip}
+            >
+              <span className="coaching-card__chip-label">{item.shortLabel}</span>
+              <span className="coaching-card__chip-metric tabular-nums">{coachingStatCaption(item)}</span>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function CoachingSummaryCard({ coaching, representativeName }) {
+  const stats = Array.isArray(coaching?.stats) ? coaching.stats : [];
+  const structured = Array.isArray(coaching?.actions) && coaching.actions.length > 0 && coaching.actions[0]?.examplePhrase;
+  const diagnosis =
+    typeof coaching?.diagnosis === "string" && coaching.diagnosis.trim() ? coaching.diagnosis.trim() : null;
+  const weeklyGoal =
+    typeof coaching?.weeklyGoal === "string" && coaching.weeklyGoal.trim() ? coaching.weeklyGoal.trim() : null;
+  const notice = coachingNoticeText(coaching);
+  const noticePositive = coaching?.noticeKind === "strong_performance";
+  if (!diagnosis && !notice && !structured) {
+    return null;
+  }
+  return (
+    <div className="coaching-card mt-4">
+      <div className="coaching-card__head">
+        <Sparkles size={16} className="coaching-card__icon" aria-hidden="true" />
+        <p className="text-sm font-semibold text-ink">
+          {representativeName ? `${representativeName} · koçluk planı` : "Koçluk planı"}
+        </p>
+      </div>
+      {notice ? (
+        <p
+          className={`coaching-card__notice${noticePositive ? " coaching-card__notice--positive" : ""}`}
+        >
+          {notice}
+        </p>
+      ) : (
+        <>
+          {diagnosis ? <p className="coaching-card__diagnosis">{diagnosis}</p> : null}
+          {stats.length > 0 ? (
+            <CoachingStatGroups stats={stats} />
+          ) : null}
+          {structured ? (
+            <ol className="coaching-card__actions">
+              {coaching.actions.map((action, index) => (
+                <li key={`${index}-${action.title}`} className="coaching-card__action">
+                  <p className="coaching-card__action-title">
+                    <span className="coaching-card__step">{index + 1}</span>
+                    {action.title}
+                  </p>
+                  <p className="coaching-card__action-detail">{action.detail}</p>
+                  <div className="coaching-card__try">
+                    <p className="coaching-card__try-label">Bunu dene</p>
+                    <p className="coaching-card__try-quote">“{action.examplePhrase}”</p>
+                  </div>
+                  {Array.isArray(action.relatedCallIds) && action.relatedCallIds.length > 0 ? (
+                    <div className="coaching-card__links">
+                      <span className="coaching-card__links-label">Örnek çağrılar</span>
+                      <span className="coaching-card__links-row">
+                        {action.relatedCallIds.map((callId) => (
+                          <Link
+                            key={callId}
+                            to={`/calls/${encodeURIComponent(callId)}`}
+                            className="coaching-card__call-link"
+                          >
+                            {callId}
+                          </Link>
+                        ))}
+                      </span>
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+          ) : null}
+          {weeklyGoal ? (
+            <div className="coaching-card__goal">
+              <p className="coaching-card__goal-label">Haftalık hedef</p>
+              <p className="coaching-card__goal-text">{weeklyGoal}</p>
+            </div>
+          ) : null}
+        </>
+      )}
+      <p className="coaching-card__meta">
+        {coaching.cached ? "Kayıtlı özet" : "Yeni özet"} · Son {coaching.coachingSourceCallIds?.length ?? 0} çağrı
+        incelendi
+      </p>
+    </div>
   );
 }
 
@@ -630,7 +891,7 @@ function CriterionChart({ criteria }) {
         const marked = criterion.knockout === true || criterionMarked(criterion.label);
         const headline = criterionHeadline(criterion);
         return (
-          <div key={criterion.label} className={marked ? "border-l-2 border-danger pl-2" : ""}>
+          <div key={`${criterion.questionId}-${criterion.version}`} className={marked ? "border-l-2 border-danger pl-2" : ""}>
             <div className="flex items-baseline justify-between gap-3 text-sm">
               <span>
                 <span className="font-medium">{headline}</span>
@@ -639,7 +900,7 @@ function CriterionChart({ criteria }) {
               <span className="tabular-nums text-muted">{formatScore(criterion.success, REPORT_EMPTY)}</span>
             </div>
             {percent === null ? null : (
-              <ScoreMeter score={criterion.success} delay={index * 40} barOnly colored target={85} />
+              <ScoreMeter score={criterion.success} delay={Math.min(index * 40, 480)} barOnly colored target={85} />
             )}
           </div>
         );

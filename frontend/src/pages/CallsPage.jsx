@@ -1,16 +1,15 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
-import { ChevronRight, MoreHorizontal, SlidersHorizontal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
+import { ChevronDown, ChevronRight, MoreHorizontal, SlidersHorizontal } from "lucide-react";
 import { apiRequest } from "../api";
 import { publishCatalog } from "../catalog";
 import { EMPTY_FILTERS, filterCalls, prioritizeCalls, representativeOptions, sortCalls, summarizeCalls } from "../callFilter";
 import { callsToCsv, downloadCsv } from "../csvExport";
-import CsatMeter from "../components/CsatMeter";
 import EmptyState from "../components/EmptyState";
+import PageHeader from "../components/PageHeader";
 import ScoreMeter from "../components/ScoreMeter";
-import { AttentionCell, ManualDot } from "../components/Signals";
 import Skeleton from "../components/Skeleton";
-import { filtersActive, formatCallDate, scoreWithAi } from "../present";
+import { callBadge, clampIsoDayToToday, filtersActive, formatCallDate, formatScore, scoreWithAi, todayIsoDay } from "../present";
 
 const STATUS_CHIPS = [
   ["all", "Tümü"],
@@ -25,8 +24,42 @@ const STATUS_CHIPS = [
 
 const STATUS_KEYS = new Set([...STATUS_CHIPS.map(([value]) => value), "review", "completed"]);
 const POLL_MS = 15000;
-const TABLE_COLUMNS = "grid-cols-[minmax(9.5rem,1.55fr)_5.25rem_4.25rem_4.5rem_minmax(8.5rem,1.35fr)_5.5rem]";
+const TABLE_COLUMNS = "grid-cols-[minmax(12rem,1.5fr)_6.5rem_7rem_minmax(7.5rem,0.9fr)_minmax(7rem,0.9fr)_9rem]";
 const TABLE_CELL = "flex min-w-0 items-center";
+const BADGE_TONE = {
+  danger: "is-danger",
+  warning: "is-warning",
+  positive: "is-positive",
+};
+
+function rowStatus(call) {
+  if (call?.processingStatus === "Completed" && call?.evaluationStatus === "Final") {
+    return { label: "Kesin", tone: "positive" };
+  }
+  return callBadge(call);
+}
+
+function rowRisk(call) {
+  const items = [];
+  if (call?.knockoutFailed === true) {
+    items.push({ id: "knockout", label: "Kritik İhlal", tone: "danger" });
+  }
+  if (call?.escalationRisk === true) {
+    items.push({ id: "escalation", label: "Eskalasyon", tone: "warning" });
+  }
+  if (call?.isManuallyOverridden && items.length < 2) {
+    items.push({ id: "edited", label: "Düzeltildi", tone: "positive" });
+  }
+  return items;
+}
+
+function AuditBadge({ label, tone }) {
+  return (
+    <span className={`audit-badge ${BADGE_TONE[tone] || ""}`}>
+      <span className="truncate">{label}</span>
+    </span>
+  );
+}
 
 function filtersFromParams(params) {
   const status = params.get("status") || "all";
@@ -85,6 +118,7 @@ export default function CallsPage() {
   const filters = useMemo(() => filtersFromParams(params), [params]);
   const [calls, setCalls] = useState([]);
   const [loading, setLoading] = useState(true);
+  const loadGateRef = useRef({ requestId: 0, inFlight: false });
   const [pageError, setPageError] = useState("");
   const [retryingId, setRetryingId] = useState("");
   const [deletingId, setDeletingId] = useState("");
@@ -100,58 +134,62 @@ export default function CallsPage() {
   const representatives = useMemo(() => representativeOptions(calls), [calls]);
   const priorityQueue = useMemo(() => prioritizeCalls(calls, Math.max(calls.length, 1)), [calls]);
   const activeFilters = filtersActive(filters);
-  const listed = useMemo(
-    () => calls.filter((call) => call.processingStatus !== "Deleting"),
-    [calls],
-  );
-  const counts = useMemo(() => {
-    const count = (status) => filterCalls(listed, { status }).length;
-    return {
-      all: listed.length,
-      final: count("final"),
-      queue: count("queue"),
-      roleReview: count("roleReview"),
-      failed: count("failed"),
-      mismatch: count("mismatch"),
-      knockout: count("knockout"),
-      escalation: count("escalation"),
-    };
-  }, [listed]);
 
-  const loadCalls = useCallback(async ({ summary: summaryOnly = false, keepError = false } = {}) => {
-    const token = await user.getIdToken();
-    const path = summaryOnly ? "/api/calls?summary=true" : "/api/calls";
-    const items = await apiRequest(path, { token });
-    if (!keepError) {
-      setPageError("");
-    }
-    setCalls((current) => mergeSummaryCalls(current, items, summaryOnly));
-  }, [user]);
+  const loadCalls = useCallback(
+    async ({ summary: summaryOnly = false, keepError = false, showLoading = false, notifyError = false } = {}) => {
+      const gate = loadGateRef.current;
+      if (gate.inFlight && !showLoading && !notifyError) {
+        return;
+      }
+      const id = ++gate.requestId;
+      gate.inFlight = true;
+      if (showLoading) {
+        setLoading(true);
+      }
+      try {
+        const token = await user.getIdToken();
+        const path = summaryOnly ? "/api/calls?summary=true" : "/api/calls";
+        const items = await apiRequest(path, { token });
+        if (id !== gate.requestId) {
+          return;
+        }
+        if (!keepError) {
+          setPageError("");
+        }
+        setCalls((current) => mergeSummaryCalls(current, items, summaryOnly));
+      } catch (error) {
+        if (id !== gate.requestId) {
+          return;
+        }
+        if (showLoading || notifyError) {
+          setPageError(error.message || "Çağrılar yüklenemedi.");
+        }
+        throw error;
+      } finally {
+        if (id === gate.requestId) {
+          gate.inFlight = false;
+        }
+        if (showLoading && id === gate.requestId) {
+          setLoading(false);
+        }
+      }
+    },
+    [user],
+  );
 
   useEffect(() => {
     publishCatalog({ calls });
   }, [calls]);
 
   useEffect(() => {
-    let active = true;
     const notice = location.state?.pageError;
     const keepError = typeof notice === "string" && notice.length > 0;
     if (keepError) {
       setPageError(notice);
     }
-    loadCalls({ keepError })
-      .catch((error) => {
-        if (active) {
-          setPageError(error.message || "Çağrılar yüklenemedi.");
-        }
-      })
-      .finally(() => {
-        if (active) {
-          setLoading(false);
-        }
-      });
+    loadCalls({ summary: true, keepError, showLoading: true }).catch(() => {});
     return () => {
-      active = false;
+      loadGateRef.current.requestId += 1;
     };
   }, [loadCalls, location.state]);
 
@@ -168,9 +206,7 @@ export default function CallsPage() {
       if (!active || document.visibilityState !== "visible") {
         return;
       }
-      loadCalls().catch((error) => {
-        setPageError(error.message || "Çağrılar yüklenemedi.");
-      });
+      loadCalls({ summary: true, notifyError: true }).catch(() => {});
     }
 
     document.addEventListener("visibilitychange", onVisibility);
@@ -180,6 +216,28 @@ export default function CallsPage() {
       document.removeEventListener("visibilitychange", onVisibility);
     };
   }, [loadCalls]);
+
+  useEffect(() => {
+    if (!menuOpen) {
+      return undefined;
+    }
+    function onPointer(event) {
+      if (!event.target.closest("[data-call-menu]")) {
+        setMenuOpen(false);
+      }
+    }
+    function onKey(event) {
+      if (event.key === "Escape") {
+        setMenuOpen(false);
+      }
+    }
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
 
   useEffect(() => {
     setSelectedIndex(0);
@@ -217,9 +275,9 @@ export default function CallsPage() {
   async function refreshCalls() {
     setRefreshing(true);
     try {
-      await loadCalls();
-    } catch (error) {
-      setPageError(error.message || "Çağrılar yüklenemedi.");
+      await loadCalls({ summary: true, notifyError: true });
+    } catch {
+      // loadCalls sets pageError when notifyError is true
     } finally {
       setRefreshing(false);
     }
@@ -311,27 +369,30 @@ export default function CallsPage() {
     row?.scrollIntoView({ block: "nearest" });
   }, [selectedIndex]);
 
-  const summaryCards = [
-    ["all", "Toplam Kayıt", summary.total, ""],
-    ["final", "Kesinleşti", summary.finalCount, ""],
-    ["knockout", "Kritik İhlal", summary.knockoutCount, ""],
+  const priorityCards = [
     ["review", "İnceleme Bekleyen", summary.reviewCount, "Rol incelemesi, geçici inceleme ve başarısız işlem"],
+    ["knockout", "Kritik İhlal", summary.knockoutCount, "Kritik ihlal işaretli çağrılar"],
+    ["escalation", "Eskalasyon Riski", summary.escalationCount, "Eskalasyon riski işaretli çağrılar"],
   ];
 
   const summaryLine = loading
     ? "Kayıtlar yükleniyor"
     : calls.length === 0
       ? "Yüklenen çağrı burada listelenir."
-      : `${summary.total} kayıt · ${summary.finalCount} kesinleşti · ${summary.knockoutCount} kritik ihlal`;
+      : "Kayıtlar güncel";
 
   return (
     <section>
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1>Çağrılar</h1>
-          <p className="mt-1 text-sm text-muted">{summaryLine}</p>
-        </div>
-      </div>
+      <PageHeader
+        eyebrow="İnceleme"
+        title="Çağrılar"
+        description={summaryLine}
+        actions={
+          <Link to="/calls/upload" className="btn-primary control h-10">
+            Çağrı Yükle
+          </Link>
+        }
+      />
 
       {pageError ? (
         <p className="mt-4 text-sm text-danger" role="alert">
@@ -341,86 +402,133 @@ export default function CallsPage() {
 
       {loading ? <Skeleton /> : null}
 
-      {!loading && !pageError && calls.length === 0 ? <EmptyState variant="calls" title="Henüz çağrı yok." /> : null}
+      {!loading && !pageError && calls.length === 0 ? (
+        <EmptyState
+          variant="calls"
+          title="Henüz çağrı yok."
+          action={
+            <Link to="/calls/upload" className="btn-primary">
+              Çağrı Yükle
+            </Link>
+          }
+        />
+      ) : null}
 
       {!loading && calls.length > 0 ? (
-        <div className="mt-4 flex items-stretch gap-2">
-          <div className="grid flex-1 grid-cols-2 gap-2 lg:grid-cols-4">
-            {summaryCards.map(([status, label, value, hint]) => {
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold">Öncelikli Denetim</h2>
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-xs font-medium text-muted">Operasyonel Özet</p>
+              <button
+                type="button"
+                className={`ops-stat ${filters.status === "all" ? "is-active" : ""}`}
+                aria-pressed={filters.status === "all"}
+                onClick={() => updateFilter("status", "all")}
+              >
+                <span className="text-muted">Toplam Kayıt</span>
+                <span className="font-semibold tabular-nums">{summary.total}</span>
+              </button>
+              <button
+                type="button"
+                className={`ops-stat ${filters.status === "final" ? "is-active" : ""}`}
+                aria-pressed={filters.status === "final"}
+                onClick={() => updateFilter("status", filters.status === "final" ? "all" : "final")}
+              >
+                <span className="text-muted">Kesinleşti</span>
+                <span className="font-semibold tabular-nums">{summary.finalCount}</span>
+              </button>
+              <div className="relative" data-call-menu>
+                <button
+                  type="button"
+                  aria-expanded={menuOpen}
+                  aria-haspopup="menu"
+                  aria-label="Diğer işlemler"
+                  title="Diğer işlemler"
+                  onClick={() => setMenuOpen((open) => !open)}
+                  className="icon-btn control size-8"
+                >
+                  <MoreHorizontal size={16} aria-hidden="true" />
+                </button>
+                {menuOpen ? (
+                  <div
+                    role="menu"
+                    className="absolute right-0 z-10 mt-2 min-w-40 rounded-xl border border-line bg-[var(--glass-bg-strong)] p-1"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        refreshCalls();
+                      }}
+                      disabled={refreshing}
+                      className="block w-full rounded-[10px] px-3 py-2 text-left text-sm hover:bg-canvas disabled:opacity-60"
+                    >
+                      Yenile
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        exportCalls();
+                      }}
+                      disabled={filteredCalls.length === 0}
+                      className="block w-full rounded-[10px] px-3 py-2 text-left text-sm hover:bg-canvas disabled:opacity-60"
+                    >
+                      CSV indir
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          </div>
+          <div className="mt-2 grid grid-cols-3 gap-2">
+            {priorityCards.map(([status, label, value, hint]) => {
               const active = filters.status === status;
-              const alert = status === "knockout" && value > 0;
+              const hot = value > 0;
+              const tone =
+                hot && status === "knockout"
+                  ? "text-danger"
+                  : hot && status === "escalation"
+                    ? "text-warning"
+                    : "text-ink";
+              const border =
+                hot && status === "knockout" ? "border-danger" : hot && status === "escalation" ? "border-warning" : "";
               return (
                 <button
                   key={status}
                   type="button"
-                  title={hint || undefined}
+                  title={hint}
                   aria-pressed={active}
-                  onClick={() => updateFilter("status", status)}
-                  className={`glass rounded-xl border px-3 py-2 text-left ${
-                    alert ? "border-danger" : "border-transparent"
-                  } ${active ? "bg-raised" : ""}`}
+                  onClick={() => updateFilter("status", active ? "all" : status)}
+                  className={`metric-card is-compact ${active ? "is-active" : ""} ${border}`}
                 >
-                  <p className={`text-xs ${alert ? "text-danger" : "text-muted"}`}>{label}</p>
-                  <p className={`text-xl font-semibold tabular-nums ${alert ? "text-danger" : "text-ink"}`}>{value}</p>
+                  <p className={`text-xs font-medium ${hot ? tone : "text-muted"}`}>{label}</p>
+                  <p className={`mt-1 text-lg font-semibold tabular-nums leading-none ${tone}`}>{value}</p>
                 </button>
               );
             })}
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className="btn-primary h-10 shrink-0"
-              onClick={reviewInOrder}
-              disabled={priorityQueue.length === 0}
-            >
-              Sırayla incele ({priorityQueue.length})
-            </button>
-            <div className="relative">
-              <button
-                type="button"
-                aria-expanded={menuOpen}
-                aria-haspopup="menu"
-                aria-label="Diğer işlemler"
-                onClick={() => setMenuOpen((open) => !open)}
-                className="grid size-10 place-items-center rounded-full border border-line text-ink"
-              >
-                <MoreHorizontal size={16} aria-hidden="true" />
-              </button>
-              {menuOpen ? (
-                <div role="menu" className="panel absolute right-0 z-10 mt-2 min-w-40 rounded-xl p-1">
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      refreshCalls();
-                    }}
-                    disabled={refreshing}
-                    className="block w-full rounded-xl px-3 py-2 text-left text-sm disabled:opacity-60"
-                  >
-                    Yenile
-                  </button>
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setMenuOpen(false);
-                      exportCalls();
-                    }}
-                    disabled={filteredCalls.length === 0}
-                    className="block w-full rounded-xl px-3 py-2 text-left text-sm disabled:opacity-60"
-                  >
-                    CSV indir
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          </div>
+          <button
+            type="button"
+            className="btn-primary control mt-2 h-10"
+            onClick={reviewInOrder}
+            disabled={priorityQueue.length === 0}
+            title={
+              priorityQueue.length === 0
+                ? "Öncelikli kayıt yok"
+                : `${priorityQueue.length} öncelikli kayıt, en yüksek öncelikten başlar`
+            }
+          >
+            Öncelikli İncelemeye Başla
+          </button>
         </div>
       ) : null}
 
       {!loading && calls.length > 0 ? (
-        <div className="glass mt-4 flex flex-col gap-3 rounded-3xl px-3 py-3">
+        <div className="filter-surface mt-4 flex flex-col gap-3">
           <div className="flex items-center gap-2">
             <label className="sr-only" htmlFor="call-query">
               Ara
@@ -430,55 +538,69 @@ export default function CallsPage() {
               type="search"
               value={filters.query}
               onChange={(event) => updateFilter("query", event.target.value)}
-              placeholder="Çağrı veya temsilci"
-              className="field h-10 min-w-0 flex-1 text-sm"
+              placeholder="Çağrı veya temsilci ara"
+              className="field control h-10 min-w-0 flex-1 text-sm"
               style={{ width: "auto" }}
             />
             <label className="sr-only" htmlFor="call-representative">
               Temsilci
             </label>
-            <select
-              id="call-representative"
-              value={filters.representativeId}
-              onChange={(event) => updateFilter("representativeId", event.target.value)}
-              className="field h-10 shrink-0 text-sm"
-              style={{ width: "14rem" }}
-            >
-              <option value="">Tüm temsilciler</option>
-              {representatives.map((item) => (
-                <option key={item.representativeId} value={item.representativeId}>
-                  {item.label}
-                </option>
-              ))}
-            </select>
+            <div className="select-control">
+              <select
+                id="call-representative"
+                value={filters.representativeId}
+                onChange={(event) => updateFilter("representativeId", event.target.value)}
+                className="field control h-10 text-sm"
+                style={{ width: "14rem" }}
+              >
+                <option value="">Temsilci: Tümü</option>
+                {representatives.map((item) => (
+                  <option key={item.representativeId} value={item.representativeId}>
+                    {item.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown className="select-chevron" aria-hidden="true" />
+            </div>
+            <label className="sr-only" htmlFor="call-status">
+              Durum
+            </label>
+            <div className="select-control">
+              <select
+                id="call-status"
+                value={filters.status}
+                onChange={(event) => updateFilter("status", event.target.value)}
+                className="field control h-10 text-sm"
+                style={{ width: "14rem" }}
+              >
+                <option value="all">Durum: Tümü</option>
+                <option value="final">Kesinleşti</option>
+                <option value="review">İnceleme bekleyen</option>
+                <option value="queue">Beklemede / İşleniyor</option>
+                <option value="roleReview">Rol incelemesi</option>
+                <option value="failed">Başarısız</option>
+                <option value="mismatch">Uyumsuz</option>
+                <option value="knockout">Kritik ihlal</option>
+                <option value="escalation">Eskalasyon</option>
+              </select>
+              <ChevronDown className="select-chevron" aria-hidden="true" />
+            </div>
             <button
               type="button"
               aria-expanded={advanced}
-              aria-label="Süz"
+              aria-label="Tarih aralığı"
+              title="Tarih aralığı"
               onClick={() => setAdvanced((open) => !open)}
-              className="grid size-10 shrink-0 place-items-center rounded-full border border-line text-ink"
+              className="icon-btn control size-10 shrink-0"
             >
               <SlidersHorizontal size={16} aria-hidden="true" />
             </button>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {STATUS_CHIPS.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                aria-pressed={filters.status === value}
-                onClick={() => updateFilter("status", value)}
-                className={`chip ${filters.status === value ? "is-on" : ""}`}
-              >
-                {label} ({counts[value] ?? 0})
-              </button>
-            ))}
-            {activeFilters ? (
-              <button type="button" onClick={clearFilters} className="text-xs font-medium text-ink underline">
-                Filtreleri Temizle
-              </button>
-            ) : null}
-          </div>
+          {activeFilters ? (
+            <button type="button" onClick={clearFilters} className="btn-ghost control h-8 self-start px-3 text-xs">
+              Filtreleri Temizle
+            </button>
+          ) : null}
           {advanced ? (
             <div className="flex flex-wrap items-end gap-3">
               <label className="flex flex-col text-xs text-muted" htmlFor="call-date-from">
@@ -487,8 +609,9 @@ export default function CallsPage() {
                   id="call-date-from"
                   type="date"
                   value={filters.dateFrom}
-                  onChange={(event) => updateFilter("dateFrom", event.target.value)}
-                  className="mt-1 h-10 rounded-xl border border-line bg-canvas px-3 text-sm text-ink"
+                  max={todayIsoDay()}
+                  onChange={(event) => updateFilter("dateFrom", clampIsoDayToToday(event.target.value))}
+                  className="field control mt-1 h-10 text-sm"
                 />
               </label>
               <label className="flex flex-col text-xs text-muted" htmlFor="call-date-to">
@@ -497,8 +620,9 @@ export default function CallsPage() {
                   id="call-date-to"
                   type="date"
                   value={filters.dateTo}
-                  onChange={(event) => updateFilter("dateTo", event.target.value)}
-                  className="mt-1 h-10 rounded-xl border border-line bg-canvas px-3 text-sm text-ink"
+                  max={todayIsoDay()}
+                  onChange={(event) => updateFilter("dateTo", clampIsoDayToToday(event.target.value))}
+                  className="field control mt-1 h-10 text-sm"
                 />
               </label>
             </div>
@@ -516,31 +640,38 @@ export default function CallsPage() {
       ) : null}
 
       {!loading && visibleCalls.length > 0 ? (
-        <div className="panel mt-4 overflow-x-auto rounded-3xl">
-          <div className="min-w-[880px] px-2 sm:px-4">
+        <div className="panel mt-4 overflow-x-auto">
+          <div className="px-2 sm:px-4">
             <div
               className={`grid ${TABLE_COLUMNS} items-center gap-x-4 gap-y-0 border-b border-line py-3 text-left text-xs text-muted`}
             >
-              <span className={TABLE_CELL}>Temsilci</span>
+              <span className={TABLE_CELL}>Çağrı / Temsilci</span>
               <button type="button" className={TABLE_CELL} onClick={() => toggleSort("date")}>
                 Tarih{sortMark("date")}
               </button>
-              <button type="button" className={`${TABLE_CELL} justify-end`} onClick={() => toggleSort("score")}>
-                Puan{sortMark("score")}
-              </button>
-              <button type="button" className={`${TABLE_CELL} justify-end`} onClick={() => toggleSort("csat")}>
-                CSAT{sortMark("csat")}
-              </button>
-              <span className={TABLE_CELL}>Dikkat</span>
-              <span className={`${TABLE_CELL} justify-end`}>
-                <span className="sr-only">İşlem</span>
-              </span>
+              <div className={`${TABLE_CELL} justify-end gap-2`}>
+                <button type="button" onClick={() => toggleSort("score")}>
+                  Puan{sortMark("score")}
+                </button>
+                <button type="button" className="text-[11px]" onClick={() => toggleSort("csat")}>
+                  CSAT{sortMark("csat")}
+                </button>
+              </div>
+              <span className={TABLE_CELL}>Durum</span>
+              <span className={TABLE_CELL}>Risk</span>
+              <span className={`${TABLE_CELL} justify-end`}>Aksiyon</span>
             </div>
             {visibleCalls.map((call, index) => {
-              const expandable = Boolean(call.errorMessage) || (call.processingStatus === "Pending" && call.processingStage === "evaluation");
+              const transcriptReady = call.processingStatus === "Pending" && call.processingStage === "evaluation";
               const open = expandedId === call.callId;
               const selected = index === Math.min(selectedIndex, visibleCalls.length - 1);
               const scoreTitle = call.isManuallyOverridden ? scoreWithAi(call) : "";
+              const status = rowStatus(call);
+              const risk = rowRisk(call);
+              const csatTitle =
+                call.csatCount && typeof call.csatScore === "number"
+                  ? `${formatScore(call.csatScore)} / 5 · ${call.csatCount} oy`
+                  : "";
               return (
                 <div key={call.callId} className="border-b border-line last:border-b-0">
                   <div
@@ -559,7 +690,8 @@ export default function CallsPage() {
                       }
                     }}
                   >
-                    <div className="min-w-0 self-center">
+                    <div className="min-w-0 self-center py-2">
+                      <p className="truncate text-[11px] tabular-nums text-muted">{call.callId}</p>
                       {call.representativeId ? (
                         <button
                           type="button"
@@ -575,38 +707,51 @@ export default function CallsPage() {
                       ) : (
                         <p className="truncate text-sm font-medium text-ink">{call.representativeName || "Temsilci yok"}</p>
                       )}
+                      {call.processingStatus === "Failed" && call.errorMessage ? (
+                        <p className="truncate text-xs text-danger" title={call.errorMessage}>
+                          {call.errorMessage}
+                        </p>
+                      ) : null}
                     </div>
                     <p className={`${TABLE_CELL} whitespace-nowrap text-sm text-muted`}>{formatCallDate(call.callDate)}</p>
                     <div
-                      className={`${TABLE_CELL} justify-end gap-1.5`}
+                      className="flex min-w-0 flex-col items-end justify-center gap-0.5"
                       onClick={(event) => event.stopPropagation()}
                       onKeyDown={(event) => event.stopPropagation()}
                     >
                       <ScoreMeter
                         score={call.currentScore}
-                        empty=""
+                        empty="—"
                         numericOnly
                         colored
                         target={85}
                         title={scoreTitle}
                       />
-                      {call.isManuallyOverridden ? <ManualDot call={call} /> : null}
-                    </div>
-                    <div
-                      className={`${TABLE_CELL} justify-end`}
-                      onClick={(event) => event.stopPropagation()}
-                      onKeyDown={(event) => event.stopPropagation()}
-                    >
-                      <CsatMeter average={call.csatScore} voteCount={call.csatCount} empty="" compact />
+                      {csatTitle ? (
+                        <span className="text-[11px] tabular-nums text-muted" title={csatTitle}>
+                          CSAT {formatScore(call.csatScore)}
+                        </span>
+                      ) : null}
                     </div>
                     <div className={`${TABLE_CELL} min-w-0`}>
-                      <AttentionCell call={call} />
+                      {status ? <AuditBadge label={status.label} tone={status.tone} /> : <span className="text-sm text-muted">—</span>}
+                    </div>
+                    <div className={`${TABLE_CELL} min-w-0`}>
+                      {risk.length === 0 ? (
+                        <span className="text-sm text-muted">—</span>
+                      ) : (
+                        <div className="flex min-w-0 flex-wrap items-center gap-1">
+                          {risk.map((item) => (
+                            <AuditBadge key={item.id} label={item.label} tone={item.tone} />
+                          ))}
+                        </div>
+                      )}
                     </div>
                     <div className={`${TABLE_CELL} justify-end gap-1.5`}>
                       {call.processingStatus === "Failed" ? (
                         <button
                           type="button"
-                          className="rounded-full border border-line px-2.5 py-1 text-xs font-medium"
+                          className="row-action h-7 px-2.5 text-xs font-medium"
                           onClick={(event) => {
                             event.stopPropagation();
                             retryCall(call.callId);
@@ -619,7 +764,7 @@ export default function CallsPage() {
                       {call.processingStatus === "Deleting" ? (
                         <button
                           type="button"
-                          className="rounded-full border border-danger/40 px-2 py-1 text-xs text-danger"
+                          className="h-7 rounded-[10px] border border-danger/40 bg-transparent px-2 text-xs text-danger"
                           onClick={(event) => {
                             event.stopPropagation();
                             resumeDelete(call.callId);
@@ -629,12 +774,13 @@ export default function CallsPage() {
                           {deletingId === call.callId ? "…" : "Sürdür"}
                         </button>
                       ) : null}
-                      {expandable ? (
+                      {transcriptReady ? (
                         <button
                           type="button"
                           aria-expanded={open}
                           aria-label={open ? "Satır özetini kapat" : "Satır özetini aç"}
-                          className="grid size-8 shrink-0 place-items-center rounded-full text-muted hover:bg-canvas"
+                          title={open ? "Satır özetini kapat" : "Transkript hazır"}
+                          className="grid size-8 shrink-0 place-items-center rounded-[10px] text-muted hover:bg-canvas"
                           onClick={(event) => {
                             event.stopPropagation();
                             setExpandedId(open ? "" : call.callId);
@@ -642,21 +788,18 @@ export default function CallsPage() {
                         >
                           <ChevronRight
                             size={16}
-                            className={`transition-transform ${open ? "rotate-90" : ""}`}
+                            className={open ? "rotate-90" : ""}
                             aria-hidden="true"
                           />
                         </button>
                       ) : call.processingStatus === "Deleting" ? null : (
-                        <ChevronRight size={16} className="row-arrow shrink-0 text-muted" aria-hidden="true" />
+                        <ChevronRight size={16} className="row-arrow shrink-0" aria-hidden="true" />
                       )}
                     </div>
                   </div>
-                  {open ? (
+                  {open && transcriptReady ? (
                     <div className="border-t border-line py-2 text-xs text-muted">
-                      {call.processingStatus === "Pending" && call.processingStage === "evaluation" ? (
-                        <p>Transkript hazır</p>
-                      ) : null}
-                      {call.errorMessage ? <p className="max-w-xl text-ink">{call.errorMessage}</p> : null}
+                      <p>Transkript hazır</p>
                     </div>
                   ) : null}
                 </div>

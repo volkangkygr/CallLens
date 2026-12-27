@@ -218,9 +218,16 @@ test("yönetici özeti kesin, kritik ihlal ve inceleme bekleyeni ayırır", () =
     total: 8,
     finalCount: 4,
     knockoutCount: 1,
+    escalationCount: 1,
     reviewCount: 3,
   });
-  assert.deepEqual(summarizeCalls(null), { total: 0, finalCount: 0, knockoutCount: 0, reviewCount: 0 });
+  assert.deepEqual(summarizeCalls(null), {
+    total: 0,
+    finalCount: 0,
+    knockoutCount: 0,
+    escalationCount: 0,
+    reviewCount: 0,
+  });
   const snapshot = priorityCalls.map((call) => call.callId);
   summarizeCalls(priorityCalls);
   assert.deepEqual(priorityCalls.map((call) => call.callId), snapshot);

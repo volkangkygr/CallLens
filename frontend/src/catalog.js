@@ -1,3 +1,5 @@
+import { formatScore } from "./present";
+
 const PAGES = [
   { id: "page-calls", label: "Çağrılar", to: "/calls", kind: "page" },
   { id: "page-performance", label: "Performans", to: "/performance", kind: "page" },
@@ -51,8 +53,26 @@ export function subscribeCatalog(listener) {
   return () => listeners.delete(listener);
 }
 
+export function resetCatalog() {
+  store.calls = [];
+  store.representatives = [];
+  emit();
+}
+
 function fold(value) {
   return String(value ?? "").toLocaleLowerCase("tr-TR");
+}
+
+function callPaletteHint(call) {
+  const parts = [call.callId];
+  const score = formatScore(call.currentScore, "");
+  if (score) {
+    parts.push(score);
+  }
+  if (call.isManuallyOverridden) {
+    parts.push("düzeltildi");
+  }
+  return parts.join(" · ");
 }
 
 export function paletteItems(query, catalog = readCatalog()) {
@@ -71,7 +91,7 @@ export function paletteItems(query, catalog = readCatalog()) {
     .map((call) => ({
       id: `call-${call.callId}`,
       label: call.representativeName || call.callId,
-      hint: call.callId,
+      hint: callPaletteHint(call),
       to: `/calls/${call.callId}`,
       kind: "call",
     }));
