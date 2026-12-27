@@ -5,7 +5,7 @@ import CommandPalette from "./CommandPalette";
 import { CallLensLogo } from "./CallLensLogo";
 import MotionIconButton from "./MotionIconButton";
 import ShellNav from "./ShellNav";
-import { readCatalog, subscribeCatalog } from "../catalog";
+import { subscribeCatalog } from "../catalog";
 import { queueCount } from "../present";
 import { applyTheme, readTheme } from "../theme";
 
@@ -61,7 +61,7 @@ export default function AppShell({ companyName, onSignOut, user }) {
   const [paletteKey, setPaletteKey] = useState(0);
   const [compact, setCompact] = useState(false);
   const [theme, setTheme] = useState(readTheme);
-  const [calls, setCalls] = useState(() => readCatalog().calls);
+  const [calls, setCalls] = useState([]);
 
   const crumb = useMemo(() => pageCrumb(location.pathname), [location.pathname]);
 

@@ -99,6 +99,10 @@ def _date_bound(value: str | None) -> str | None:
     return text
 
 
+def call_in_performance_window(call: dict, start: str | None, end: str | None) -> bool:
+    return _in_window(call, start, end)
+
+
 def _in_window(call: dict, start: str | None, end: str | None) -> bool:
     if start is None and end is None:
         return True
@@ -174,29 +178,24 @@ def _calibration_counts(call: dict) -> dict[str, int] | None:
 
 def _processing_observatory(calls: list[dict]) -> dict:
     active: list[float] = []
+    recordings: list[float] = []
     for call in calls:
         if call.get("processingStatus") == "Deleting":
             continue
         seconds = _plain_number(call.get("activeSeconds"))
-        if seconds is None or seconds < 0:
-            continue
-        active.append(seconds)
+        if seconds is not None and seconds >= 0:
+            active.append(seconds)
+        duration = _plain_number(call.get("recordingDurationSeconds"))
+        if duration is not None and duration >= 0:
+            recordings.append(duration)
     return {
         "measuredCallCount": len(active),
-        "medianActiveSeconds": _median(active),
+        "averageActiveSeconds": _average(active),
+        "recordingMeasuredCallCount": len(recordings),
+        "averageRecordingDurationSeconds": _average(recordings),
         "nfr10ThresholdSeconds": NFR10_ACTIVE_SECONDS,
         "nfr10ExceededCount": sum(1 for seconds in active if seconds > NFR10_ACTIVE_SECONDS),
     }
-
-
-def _median(values: list[float]) -> float | None:
-    if not values:
-        return None
-    ordered = sorted(values)
-    middle = len(ordered) // 2
-    if len(ordered) % 2 == 1:
-        return ordered[middle]
-    return (ordered[middle - 1] + ordered[middle]) / 2
 
 
 def _plain_number(value: object) -> float | None:

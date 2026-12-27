@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { Link } from "react-router-dom";
 import { ArrowUpRight } from "lucide-react";
 import CsatMeter from "./CsatMeter";
 import InfoTip from "./InfoTip";
@@ -8,6 +9,7 @@ import {
   formatCallDate,
   formatPercent,
   formatScore,
+  shortChartCallDate,
   sameIdentity,
   shareOfCount,
   scoreThreshold,
@@ -87,7 +89,14 @@ export default function RepresentativePerformanceChart({ rows, activeId, onSelec
                   )}
                 </span>
 
-                <span className="rep-perf-chart__mismatch tabular-nums text-xs text-muted">{mismatchLabel}</span>
+                <span className="rep-perf-chart__mismatch text-xs text-muted">
+                  <span className="tabular-nums">{mismatchLabel}</span>
+                  {!empty && (row.eligibleCallCount ?? 0) > 0 ? (
+                    <span className="mt-0.5 block text-[10px] leading-tight text-muted">
+                      {row.csatMismatchCount ?? 0}/{row.eligibleCallCount} çağrı
+                    </span>
+                  ) : null}
+                </span>
 
                 <button
                   type="button"
@@ -111,17 +120,24 @@ function RepPerfBoardHead() {
   return (
     <div className="rep-perf-board__head text-xs text-muted">
       <span>Temsilci · ortalama (85 hedef)</span>
-      <span>CSAT</span>
+      <span className="rep-perf-board__head-csat">
+        <span>CSAT</span>
+        <InfoTip label="CSAT" align="end" placement="below">
+          Müşteri memnuniyet oylarının ortalaması (1–5).
+        </InfoTip>
+      </span>
       <span className="rep-perf-board__head-mismatch">
         <span>Uyumsuzluk</span>
-        <InfoTip label="Uyumsuzluk">
-          Rubrik puanı ile müşteri CSAT oyunun belirgin şekilde çeliştiği kesin çağrı sayısı ve oranı.
+        <InfoTip label="Uyumsuzluk" align="end" placement="below">
+          Kalite puanı ile müşteri oyunun uyuşmadığı çağrılar.
         </InfoTip>
       </span>
       <span />
     </div>
   );
 }
+
+const TARGET_SCORE = 85;
 
 export function RepresentativeCallScores({ calls, representativeName }) {
   const points = useMemo(() => {
@@ -143,24 +159,49 @@ export function RepresentativeCallScores({ calls, representativeName }) {
 
   return (
     <div className="rep-call-scores">
-      <p className="rep-call-scores__title">
-        {representativeName ? `${representativeName} · ` : ""}
-        tek tek çağrı puanları
-        <span className="text-muted"> ({points.length})</span>
-      </p>
-      <div className="rep-call-scores__strip" role="img" aria-label="Seçili temsilcinin çağrı puanları">
-        {points.map((call) => {
-          const label = `${call.callId}, ${formatCallDate(call.callDate)}: ${formatScore(call.currentScore)}`;
-          const tone = scoreThreshold(call.currentScore) ?? "neutral";
-          return (
-            <span key={call.callId} className="rep-call-scores__cell" title={label}>
-              <span
-                className={`rep-call-scores__fill is-${tone}`}
-                style={{ height: `${Math.max(6, Math.min(100, call.currentScore))}%` }}
-              />
-            </span>
-          );
-        })}
+      <div className="rep-call-scores__head">
+        <p className="rep-call-scores__title">
+          Çağrı puanları (zaman)
+          <span className="font-normal text-muted"> · {representativeName || "Temsilci"}</span>
+        </p>
+        <p className="rep-call-scores__hint">Çubuğa tıklayınca çağrı detayı açılır · Kesik çizgi: 85 hedef</p>
+      </div>
+      <div className="rep-call-scores__chart">
+        <div className="rep-call-scores__scale" aria-hidden="true">
+          <span>100</span>
+          <span>50</span>
+          <span>0</span>
+        </div>
+        <div className="rep-call-scores__plot" role="list" aria-label="Seçili temsilcinin çağrı puanları">
+          <div className="rep-call-scores__target" style={{ bottom: `${TARGET_SCORE}%` }}>
+            <span className="rep-call-scores__target-label">85</span>
+          </div>
+          {points.map((call) => {
+            const label = `${call.callId}, ${formatCallDate(call.callDate)}: ${formatScore(call.currentScore)}`;
+            const tone = scoreThreshold(call.currentScore) ?? "neutral";
+            const height = Math.max(4, Math.min(100, call.currentScore));
+            const dateLabel = shortChartCallDate(call.callDate);
+            return (
+              <Link
+                key={call.callId}
+                to={`/calls/${call.callId}`}
+                className="rep-call-scores__cell"
+                title={label}
+                role="listitem"
+              >
+                <div className="rep-call-scores__bar-area">
+                  <span
+                    className={`rep-call-scores__fill is-${tone}`}
+                    style={{ height: `${height}%` }}
+                    aria-hidden="true"
+                  />
+                </div>
+                <span className="rep-call-scores__score">{formatScore(call.currentScore)}</span>
+                <span className="rep-call-scores__date">{dateLabel}</span>
+              </Link>
+            );
+          })}
+        </div>
       </div>
     </div>
   );

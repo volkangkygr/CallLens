@@ -11,10 +11,8 @@ export default function TranscriptSegmentText({ text, corrections, mode = "origi
         if (part.type === "plain") {
           return <span key={`plain-${index}`}>{part.text}</span>;
         }
-        const label = `Orijinal: ${part.text}, AI okuması: ${part.corrected}`;
-        const title = part.reason
-          ? `${part.corrected} — ${part.reason}`
-          : `Bağlama göre: ${part.corrected}`;
+        const label = `Orijinal: ${part.text}, öneri: ${part.corrected}`;
+        const title = `Öneri: ${part.corrected}`;
         return (
           <span
             key={`corr-${index}`}

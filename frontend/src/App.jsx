@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
   BrowserRouter,
   Navigate,
@@ -15,6 +15,7 @@ import {
 } from "firebase/auth";
 import { auth } from "./firebase";
 import { apiRequest } from "./api";
+import { resetCatalog } from "./catalog";
 import AppShell from "./components/AppShell";
 import CallsPage from "./pages/CallsPage";
 import QuestionsPage from "./pages/QuestionsPage";
@@ -79,14 +80,23 @@ function ReviewerApp() {
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const authUidRef = useRef(null);
 
   useEffect(() => {
     return onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
       if (!nextUser) {
+        authUidRef.current = null;
+        resetCatalog();
+        setUser(null);
         setProfile(null);
         return;
       }
+      const accountChanged = authUidRef.current !== nextUser.uid;
+      if (accountChanged) {
+        resetCatalog();
+        authUidRef.current = nextUser.uid;
+      }
+      setUser(nextUser);
       try {
         const token = await nextUser.getIdToken();
         const body = await apiRequest("/api/auth/me", { token });

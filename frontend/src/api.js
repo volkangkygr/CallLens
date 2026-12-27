@@ -19,7 +19,7 @@ function errorFromPayload(payload) {
   return "İşlem tamamlanamadı. Lütfen tekrar deneyin.";
 }
 
-export async function apiRequest(path, { token, method = "GET", body } = {}) {
+export async function apiRequest(path, { token, method = "GET", body, signal } = {}) {
   const headers = { Authorization: `Bearer ${token}` };
   if (body !== undefined) {
     headers["Content-Type"] = "application/json";
@@ -28,6 +28,7 @@ export async function apiRequest(path, { token, method = "GET", body } = {}) {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
   if (response.status === 204) {
     if (!response.ok) {

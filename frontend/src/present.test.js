@@ -174,19 +174,19 @@ test("gelecek ISO günü bugüne kısıtlanır", () => {
   assert.equal(clampIsoDayToToday(""), "");
 });
 
-test("temsilci listesi aktifleri üste alır ve ad ile sicili arar", () => {
+test("temsilci listesi aktifleri üste alır, eklenme sırasına göre dizer ve ad ile sicili arar", () => {
   const items = [
-    { representativeId: "R-2", fullName: "Zeynep", employeeCode: "10", isActive: false },
-    { representativeId: "R-1", fullName: "Ayşe", employeeCode: "22", isActive: true },
-    { representativeId: "R-3", fullName: "Mehmet", employeeCode: "22", isActive: true },
+    { representativeId: "R-003", fullName: "Zeynep", employeeCode: "10", isActive: false, createdAt: "2026-01-03T10:00:00Z" },
+    { representativeId: "R-001", fullName: "Ayşe", employeeCode: "22", isActive: true, createdAt: "2026-01-01T10:00:00Z" },
+    { representativeId: "R-002", fullName: "Mehmet", employeeCode: "22", isActive: true, createdAt: "2026-01-02T10:00:00Z" },
   ];
   assert.deepEqual(
     arrangeRepresentatives(items).map((item) => item.representativeId),
-    ["R-1", "R-3", "R-2"],
+    ["R-001", "R-002", "R-003"],
   );
   assert.deepEqual(
-    arrangeRepresentatives(items, "22").map((item) => item.fullName),
-    ["Ayşe", "Mehmet"],
+    arrangeRepresentatives(items, "22").map((item) => item.representativeId),
+    ["R-001", "R-002"],
   );
   assert.deepEqual(arrangeRepresentatives(items, "zey"), [{ ...items[0] }]);
 });

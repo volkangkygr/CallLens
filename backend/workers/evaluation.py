@@ -202,13 +202,13 @@ def build_prompt(
 
 def build_transcript_corrections_prompt(segments: list[dict]) -> str:
     lines = [
-        "Türkçe müşteri hizmetleri çağrısı ASR transkripti.",
-        "Görev: transcriptCorrections listesine yalnızca bağlamı bozan bariz ses tanıma hatalarını yaz.",
-        "Konuşma dili, küfür, gramer ve noktalamayı düzeltme; sadece yanlış kelime veya marka/isim kaymaları.",
+        "Görev: Türkçe müşteri hizmetleri ASR transkriptinde yalnızca bariz konuşma tanıma hatalarını transcriptCorrections listesine yaz.",
+        "Neleri düzelt: Fonetik kaymalar (yanlış duyulan kelimeler), marka/kurum/kişi adı ve e-posta hataları, teknik terim veya referans kodu hataları, bağlamla açıkça çelişen olumlu/olumsuz (polarite) kaymaları.",
+        "Neleri düzeltme: Doğru Türkçe kelimeleri, günlük konuşma dilini, iyelik/çekim eklerini, küfür/argoyu, gramer veya noktalama eksiklerini değiştirme. Emin değilsen düzeltme ekleme.",
         "original ilgili segment metninin birebir alt dizisi olmalı.",
         "segmentId aşağıdaki kimliklerden biri olmalı.",
-        "Tüm segmentleri tara; e-posta, marka, finans terimi, yanlış ek ve fonetik kaymalarda giriş ekle.",
-        "En fazla 15 giriş. Gerçekten hata yoksa boş dizi döndür.",
+        "Tüm segmentleri tara; yukarıdaki kriterlere uyan bariz hatalarda giriş ekle.",
+        "En fazla 15 giriş döndür; gerçekten bariz hata yoksa boş dizi döndür.",
         "Örnek: SEG-012|faizsiz iyade|faizsiz iade|Finansal iade bağlamı",
         "",
         "Segmentler:",

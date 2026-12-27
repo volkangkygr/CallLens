@@ -9,7 +9,9 @@ Env:
   CALLENS_BASE_URL     default http://127.0.0.1:5173
   CALLENS_API_BASE_URL default http://127.0.0.1:8000
   CALLENS_CALL_ID      optional; longest completed call if unset
-  CALLENS_REVIEWER_UID optional; default first reviewer in sirket-a
+  CALLENS_REVIEWER_UID optional; default sirket-a reviewer UID
+  CALLENS_SCREENSHOT_DIR  output folder (default docs/screenshots)
+  CALLENS_PDF_NAME     PDF filename inside output dir (default CallLens_Screens.pdf)
 """
 
 from __future__ import annotations
@@ -31,8 +33,20 @@ from reportlab.pdfgen import canvas
 ROOT = Path(__file__).resolve().parents[1]
 BACKEND_DIR = ROOT / "backend"
 FRONTEND_ENV = ROOT / "frontend" / ".env.local"
-OUT_DIR = ROOT / "docs" / "screenshots"
-PDF_PATH = ROOT / "docs" / "CallLens_Screens.pdf"
+_SCREENSHOT_ROOT = ROOT / "docs" / "screenshots"
+
+
+def _out_dir() -> Path:
+    override = os.environ.get("CALLENS_SCREENSHOT_DIR", "").strip()
+    if override:
+        path = Path(override)
+        return path if path.is_absolute() else ROOT / path
+    return _SCREENSHOT_ROOT
+
+
+def _pdf_path(out_dir: Path) -> Path:
+    name = os.environ.get("CALLENS_PDF_NAME", "CallLens_Screens.pdf").strip()
+    return out_dir / (name or "CallLens_Screens.pdf")
 
 VIEWPORT_WIDTH = 1440
 VIEWPORT_HEIGHT = 900
@@ -156,7 +170,7 @@ def capture_viewport(page, path: Path) -> None:
     page.screenshot(path=str(path), type="png")
 
 
-def capture_tiled(page, slug: str, paths: list[Path]) -> None:
+def capture_tiled(page, slug: str, paths: list[Path], *, out_dir: Path) -> None:
     scroll_height = page.evaluate(
         """() => Math.max(
               document.documentElement.scrollHeight,
@@ -168,7 +182,7 @@ def capture_tiled(page, slug: str, paths: list[Path]) -> None:
     while y < scroll_height:
         page.evaluate(f"window.scrollTo(0, {y})")
         page.wait_for_timeout(350)
-        out = OUT_DIR / f"{slug}-{part:02d}.png"
+        out = out_dir / f"{slug}-{part:02d}.png"
         capture_viewport(page, out)
         paths.append(out)
         y += SCROLL_STEP_PX
@@ -181,15 +195,24 @@ def capture_tiled(page, slug: str, paths: list[Path]) -> None:
         )
 
 
-def capture_route(page, base_url: str, path: str, slug: str, paths: list[Path], *, force_scroll: bool) -> None:
+def capture_route(
+    page,
+    base_url: str,
+    path: str,
+    slug: str,
+    paths: list[Path],
+    *,
+    out_dir: Path,
+    force_scroll: bool,
+) -> None:
     page.goto(f"{base_url.rstrip('/')}{path}", wait_until="domcontentloaded")
     wait_app_ready(page, signed_in=True)
     page.evaluate("window.scrollTo(0, 0)")
     page.wait_for_timeout(200)
     if force_scroll or page_needs_scroll(page):
-        capture_tiled(page, slug, paths)
+        capture_tiled(page, slug, paths, out_dir=out_dir)
     else:
-        out = OUT_DIR / f"{slug}.png"
+        out = out_dir / f"{slug}.png"
         capture_viewport(page, out)
         paths.append(out)
 
@@ -230,6 +253,8 @@ def main() -> None:
     call_id = pick_call_id(api_base, id_token)
     csat_token = pick_csat_token(api_base, id_token, call_id)
 
+    out_dir = _out_dir()
+    pdf_path = _pdf_path(out_dir)
     order: list[Path] = []
 
     with sync_playwright() as playwright:
@@ -243,7 +268,7 @@ def main() -> None:
         login_page = guest.new_page()
         login_page.goto(f"{base_url}/", wait_until="domcontentloaded")
         wait_app_ready(login_page, signed_in=False)
-        login_path = OUT_DIR / "01-giris.png"
+        login_path = out_dir / "01-giris.png"
         capture_viewport(login_page, login_path)
         order.append(login_path)
         guest.close()
@@ -265,7 +290,15 @@ def main() -> None:
             ("/performance", "07-performans", False),
         ]
         for path, slug, force_scroll in routes:
-            capture_route(page, base_url, path, slug, order, force_scroll=force_scroll)
+            capture_route(
+                page,
+                base_url,
+                path,
+                slug,
+                order,
+                out_dir=out_dir,
+                force_scroll=force_scroll,
+            )
 
         auth_context.close()
 
@@ -276,15 +309,15 @@ def main() -> None:
         csat_page = csat_context.new_page()
         csat_page.goto(f"{base_url}/csat/{csat_token}", wait_until="domcontentloaded")
         csat_page.wait_for_load_state("networkidle", timeout=60_000)
-        csat_path = OUT_DIR / "08-csat.png"
+        csat_path = out_dir / "08-csat.png"
         capture_viewport(csat_page, csat_path)
         order.append(csat_path)
         csat_context.close()
         browser.close()
 
-    build_pdf(order, PDF_PATH)
-    print(f"PNG: {OUT_DIR} ({len(order)} dosya)")
-    print(f"PDF: {PDF_PATH}")
+    build_pdf(order, pdf_path)
+    print(f"PNG: {out_dir} ({len(order)} dosya)")
+    print(f"PDF: {pdf_path}")
     print(f"callId={call_id}")
 
 

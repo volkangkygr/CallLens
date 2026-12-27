@@ -90,14 +90,6 @@ export default function QuestionsPage() {
     }
   }
 
-  const ordered = questions
-    .map((question, index) => ({ question, index }))
-    .sort((left, right) => {
-      const knockout = Number(right.question.knockout === true) - Number(left.question.knockout === true);
-      return knockout || left.index - right.index;
-    })
-    .map((entry) => entry.question);
-
   return (
     <section>
       <PageHeader
@@ -124,7 +116,7 @@ export default function QuestionsPage() {
       {!loading && questions.length === 0 ? <EmptyState variant="questions" title="Henüz soru yok." /> : null}
 
       <ul className="mt-4 space-y-3">
-        {ordered.map((question) => {
+        {questions.map((question) => {
           return (
             <li
               key={question.questionId}

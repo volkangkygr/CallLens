@@ -6,6 +6,7 @@ from firebase_admin import firestore
 from google.cloud.firestore_v1.base_query import FieldFilter
 
 from core.firebase import get_firestore
+from services.talk_metrics import recording_duration_seconds
 
 STALE_SECONDS = 180
 _BATCH_LIMIT = 400
@@ -176,7 +177,8 @@ def save_transcript(work: TaskWork, segments: list[dict]) -> bool:
         _invalidate(work)
         return False
     replace_segments(work.company_id, work.call_id, segments)
-    final = _commit_success(work)
+    duration = recording_duration_seconds(segments)
+    final = _commit_success(work, recording_duration_seconds=duration)
     if final == "ok":
         return True
     if final == "invalidate":
@@ -569,7 +571,11 @@ def _invalidate(work: TaskWork) -> None:
     _run(transaction)
 
 
-def _commit_success(work: TaskWork) -> str:
+def _commit_success(
+    work: TaskWork,
+    *,
+    recording_duration_seconds: float | None = None,
+) -> str:
     database = get_firestore()
     task_ref, call_ref = _refs(database, work)
     transaction = database.transaction()
@@ -582,15 +588,19 @@ def _commit_success(work: TaskWork) -> str:
             return "invalidate"
         if gate != "ok":
             return "discard"
-        transaction.update(
-            call_ref,
-            {
-                "processingStatus": "Pending",
-                "processingStage": "evaluation",
-                "errorCategory": None,
-                "errorMessage": None,
-            },
-        )
+        call_update: dict = {
+            "processingStatus": "Pending",
+            "processingStage": "evaluation",
+            "errorCategory": None,
+            "errorMessage": None,
+        }
+        if (
+            isinstance(recording_duration_seconds, (int, float))
+            and not isinstance(recording_duration_seconds, bool)
+            and recording_duration_seconds >= 0
+        ):
+            call_update["recordingDurationSeconds"] = float(recording_duration_seconds)
+        transaction.update(call_ref, call_update)
         transaction.update(
             task_ref,
             {

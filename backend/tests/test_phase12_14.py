@@ -10,10 +10,13 @@ from services.bulk_upload import metadata_rejection, partition_upload_metadata
 from services.call_signals import call_signal_view
 from services.coaching import (
     NO_FINALS,
-    NO_SIGNAL,
+    NO_SIGNAL_POSITIVE,
+    PLAN_VERSION,
     build_coaching_prompt,
-    cached_coaching_summary,
+    cached_coaching_plan,
+    criterion_stats,
     plan_coaching,
+    short_criterion_label,
 )
 from services.scoring import KnockoutItem, current_score, knockout_failed
 from workers.evaluation import assess_model_output, normalize_questions
@@ -146,6 +149,28 @@ class SentimentTests(unittest.TestCase):
 
 
 class CoachingCacheTests(unittest.TestCase):
+    _STORED_PLAN = {
+        "planVersion": PLAN_VERSION,
+        "diagnosis": "Alev Hanım bilgi doğruluğunda güçlü; puan kaybının çoğu kapanış adımlarından geliyor.",
+        "weeklyGoal": "Önümüzdeki 5 çağrının tamamında kapanış sorusunu ekle.",
+        "actions": [
+            {
+                "title": "Kapanış (1 çağrıda Hayır)",
+                "detail": "Görüşmeyi çözüm sonrası hemen kapatma; kısa teyitle bitir.",
+                "examplePhrase": "Bu konuda aklınıza takılan başka bir nokta var mı?",
+                "relatedCallIds": ["C-002"],
+                "failCount": 1,
+            },
+            {
+                "title": "Üslup (1 çağrıda Hayır)",
+                "detail": "Gerilimde önce duyguyu doğrula, sonra çözümü sun.",
+                "examplePhrase": "Yaşadığınız gecikmeyi anlıyorum; şimdi netleştirelim.",
+                "relatedCallIds": ["C-002"],
+                "failCount": 1,
+            },
+        ],
+    }
+
     def test_unchanged_source_ids_skip_a_new_prompt(self):
         calls = [
             {
@@ -156,8 +181,13 @@ class CoachingCacheTests(unittest.TestCase):
                 "csatLastComment": "iptal edeceğim",
             }
         ]
-        stored = "Selamlamayı kısalt.\nKimliği başta sor.\nKapanışı netleştir."
-        plan = plan_coaching(stored, ["C-002"], calls, [{"callId": "C-002", "title": "Kimlik", "answer": "No"}])
+        plan = plan_coaching(
+            self._STORED_PLAN,
+            ["C-002"],
+            calls,
+            [{"callId": "C-002", "title": "Kimlik", "answer": "No"}],
+            representative_name="Alev",
+        )
         self.assertTrue(plan.cached)
         self.assertIsNone(plan.prompt)
         self.assertEqual(plan.source_ids, ("C-002",))
@@ -177,17 +207,23 @@ class CoachingCacheTests(unittest.TestCase):
             {"callId": "C-003", "title": "Veda", "answer": "Yes"},
             {"callId": "C-009", "title": "Eski çağrı", "answer": "No"},
         ]
-        plan = plan_coaching("eski özet", ["C-002"], calls, rows)
+        plan = plan_coaching(self._STORED_PLAN, ["C-002"], calls, rows, representative_name="Alev")
         self.assertFalse(plan.cached)
         self.assertIsNotNone(plan.prompt)
-        self.assertIn("Kimlik doğrulama", plan.prompt)
+        self.assertIn("Kimlik", plan.prompt)
         self.assertNotIn("Eski çağrı", plan.prompt)
         self.assertNotIn("segment", plan.prompt.casefold())
-        self.assertIsNone(cached_coaching_summary("eski özet", ["C-002"], ["C-003"]))
+        self.assertIsNone(cached_coaching_plan(self._STORED_PLAN, ["C-002"], ["C-003"]))
 
     def test_no_final_calls_stay_local(self):
-        plan = plan_coaching(None, None, [{"callId": "C-001", "processingStatus": "Pending"}], [])
-        self.assertEqual(plan.actions, (NO_FINALS,))
+        plan = plan_coaching(
+            None,
+            None,
+            [{"callId": "C-001", "processingStatus": "Pending"}],
+            [],
+            representative_name="Alev",
+        )
+        self.assertEqual(plan.notice, NO_FINALS)
         self.assertIsNone(plan.prompt)
 
     def test_final_calls_without_a_signal_do_not_need_a_prompt(self):
@@ -199,10 +235,31 @@ class CoachingCacheTests(unittest.TestCase):
                 "evaluationStatus": "Final",
             }
         ]
-        plan = plan_coaching(None, None, calls, [{"callId": "C-004", "title": "Veda", "answer": "Yes"}])
-        self.assertEqual(plan.actions, (NO_SIGNAL,))
+        plan = plan_coaching(
+            None,
+            None,
+            calls,
+            [{"callId": "C-004", "title": "Veda", "answer": "Yes"}],
+            representative_name="Alev",
+        )
+        self.assertEqual(plan.notice, NO_SIGNAL_POSITIVE)
         self.assertIsNone(plan.prompt)
-        prompt = build_coaching_prompt([("Kimlik", 2)], [])
+
+    def test_stats_use_short_labels_and_no_counts(self):
+        rows = [
+            {"callId": "C-001", "title": "Temsilci görüşme boyunca nazik mi?", "answer": "No"},
+            {"callId": "C-002", "title": "Temsilci görüşme boyunca nazik mi?", "answer": "No"},
+            {"callId": "C-001", "title": "Kapanış sorusu soruldu mu?", "answer": "No"},
+        ]
+        stats = criterion_stats(rows, ["C-001", "C-002"], limit=4)
+        self.assertGreaterEqual(stats[0].noCount, 1)
+        self.assertEqual(short_criterion_label("Temsilci görüşme boyunca nazik mi?"), "Üslup")
+        prompt = build_coaching_prompt(
+            representative_name="Alev",
+            source_ids=["C-001", "C-002"],
+            stats=stats,
+            comments=[],
+        )
         self.assertNotIn("transkript metni", prompt.casefold())
 
 

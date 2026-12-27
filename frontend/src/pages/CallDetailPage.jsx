@@ -4,7 +4,7 @@ import { ChevronDown, ChevronLeft, ChevronRight, Pause, Play } from "lucide-reac
 import QRCode from "qrcode";
 import { apiBlob, apiRequest } from "../api";
 import { activeSegment } from "../audioSync";
-import { readCatalog, subscribeCatalog } from "../catalog";
+import { subscribeCatalog } from "../catalog";
 import ScoreGauge from "../components/ScoreGauge";
 import { ManualDot, SignalList, StatusBadge } from "../components/Signals";
 import TalkStack from "../components/TalkStack";
@@ -209,7 +209,7 @@ export default function CallDetailPage() {
   const [resettingCsat, setResettingCsat] = useState(false);
   const [qrSvg, setQrSvg] = useState("");
   const [playing, setPlaying] = useState(false);
-  const [catalogCalls, setCatalogCalls] = useState(() => readCatalog().calls);
+  const [catalogCalls, setCatalogCalls] = useState([]);
 
   useEffect(() => subscribeCatalog((snapshot) => setCatalogCalls(snapshot.calls)), []);
 
@@ -895,9 +895,8 @@ export default function CallDetailPage() {
                     <span className="rounded-full border border-warning/40 bg-warning/10 px-2 py-0.5 text-xs font-medium text-warning">
                       {transcriptCorrectionCount} AI düzeltmesi
                     </span>
-                    <InfoTip label="Transkript düzeltmeleri">
-                      Ses tanıma hataları değerlendirme sırasında bağlama göre düzeltildi; kayıtlı segment metni
-                      değiştirilmez.
+                    <InfoTip label="Transkript düzeltmeleri" placement="below">
+                      Okuma önerileri; kayıtlı metin değişmez.
                     </InfoTip>
                   </>
                 ) : null}

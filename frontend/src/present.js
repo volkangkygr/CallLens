@@ -119,6 +119,15 @@ export function formatCallDate(value) {
   return `${match[3]}.${match[2]}.${match[1]}`;
 }
 
+/** Kısa grafik ekseni: gg.aa */
+export function shortChartCallDate(value) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) {
+    return formatCallDate(value);
+  }
+  return `${match[3]}.${match[2]}`;
+}
+
 export function formatSeconds(value) {
   if (typeof value !== "number" || Number.isNaN(value)) {
     return "—";
@@ -487,6 +496,17 @@ function foldText(value) {
   return String(value ?? "").toLocaleLowerCase("tr-TR");
 }
 
+function representativeCreationOrder(left, right) {
+  const leftCreated = Date.parse(left?.createdAt ?? "");
+  const rightCreated = Date.parse(right?.createdAt ?? "");
+  if (!Number.isNaN(leftCreated) && !Number.isNaN(rightCreated) && leftCreated !== rightCreated) {
+    return leftCreated - rightCreated;
+  }
+  return String(left?.representativeId ?? "").localeCompare(String(right?.representativeId ?? ""), "tr", {
+    numeric: true,
+  });
+}
+
 export function arrangeRepresentatives(items, query = "") {
   const needle = foldText(query).trim();
   const list = (Array.isArray(items) ? items : []).filter((item) => {
@@ -502,14 +522,7 @@ export function arrangeRepresentatives(items, query = "") {
     if (leftActive !== rightActive) {
       return leftActive - rightActive;
     }
-    const byName = String(left?.fullName || left?.name || "").localeCompare(
-      String(right?.fullName || right?.name || ""),
-      "tr",
-    );
-    if (byName !== 0) {
-      return byName;
-    }
-    return String(left?.representativeId || "").localeCompare(String(right?.representativeId || ""), "tr");
+    return representativeCreationOrder(left, right);
   });
 }
 

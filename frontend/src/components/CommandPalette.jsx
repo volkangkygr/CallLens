@@ -6,7 +6,7 @@ export default function CommandPalette({ open, onClose }) {
   const navigate = useNavigate();
   const inputRef = useRef(null);
   const [query, setQuery] = useState("");
-  const [catalog, setCatalog] = useState(readCatalog);
+  const [catalog, setCatalog] = useState(() => readCatalog());
   const [active, setActive] = useState(0);
   const items = useMemo(() => paletteItems(query, catalog), [query, catalog]);
   const activeIndex = items.length === 0 ? 0 : Math.min(active, items.length - 1);

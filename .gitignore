@@ -153,6 +153,7 @@ activemq-data/
 .env
 .envrc
 .venv
+backend/venv/
 env/
 venv/
 ENV/
@@ -240,5 +241,5 @@ backend/benchmark/asr_eval/
 scripts/test-call-audio/output/
 scripts/test-call-audio/.venv/
 
-# Ekran görüntüleri kaynağı (repoda yalnızca docs/CallLens_Screens.pdf)
+# Ekran görüntüleri kaynağı (repoda docs/CallLens_Screens_CompanyA|B.pdf)
 docs/screenshots/

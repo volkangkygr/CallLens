@@ -413,6 +413,7 @@ class DateWindowTests(unittest.TestCase):
                 "uncertaintyCount": 0,
                 "humanResolvedCount": 0,
                 "activeSeconds": 100,
+                "recordingDurationSeconds": 180,
             }
         )
         inside_end = call(
@@ -432,6 +433,7 @@ class DateWindowTests(unittest.TestCase):
                 "uncertaintyCount": 0,
                 "humanResolvedCount": 0,
                 "activeSeconds": 300,
+                "recordingDurationSeconds": 240,
             }
         )
         other_rep = call(
@@ -442,6 +444,7 @@ class DateWindowTests(unittest.TestCase):
             [item("S-001", 2, "Yes"), item("S-002", 2, "No")],
         )
         other_rep["activeSeconds"] = 1200
+        other_rep["recordingDurationSeconds"] = 360
         before = call("C-004", "T-01", "2026-10-31", 0, [item("S-001", 1, "No")])
         before.update({"csatScore": 1, "csatCount": 4, "activeSeconds": 10})
         after = call("C-005", "T-02", "2026-11-16", 40, [item("S-001", 1, "No")])
@@ -474,8 +477,10 @@ class DateWindowTests(unittest.TestCase):
         self.assertEqual(window["calibrationCallCount"], 2)
         self.assertEqual(window["changedItemCount"], 1)
         self.assertEqual(window["measuredCallCount"], 3)
-        self.assertEqual(window["medianActiveSeconds"], 300)
+        self.assertAlmostEqual(window["averageActiveSeconds"], (100 + 300 + 1200) / 3)
         self.assertEqual(window["nfr10ExceededCount"], 1)
+        self.assertEqual(window["recordingMeasuredCallCount"], 3)
+        self.assertAlmostEqual(window["averageRecordingDurationSeconds"], (180 + 240 + 360) / 3)
         selected = build_performance("sirket-a", calls, REPS, "T-01", "2026-11-01", "2026-11-15")
         self.assertEqual(selected["companyAverage"], 80)
         self.assertEqual([point["callId"] for point in selected["calls"]], ["C-001", "C-002"])
@@ -503,7 +508,7 @@ class DateWindowTests(unittest.TestCase):
         self.assertIsNone(report["decisionAgreementRate"])
         self.assertIsNone(report["averageScoreDeviation"])
         self.assertEqual(report["measuredCallCount"], 0)
-        self.assertIsNone(report["medianActiveSeconds"])
+        self.assertIsNone(report["averageActiveSeconds"])
         self.assertIsNone(report["representatives"][0]["average"])
         self.assertIsNone(report["representatives"][0]["csatAverage"])
         inverted = build_performance(
@@ -516,7 +521,7 @@ class DateWindowTests(unittest.TestCase):
         )
         self.assertIsNone(inverted["companyAverage"])
         self.assertIsNone(inverted["companyCsatAverage"])
-        self.assertIsNone(inverted["medianActiveSeconds"])
+        self.assertIsNone(inverted["averageActiveSeconds"])
 
     def test_a_real_zero_score_inside_the_window_stays_zero(self):
         only = call("C-010", "T-01", "2026-11-02", 0, [item("S-001", 1, "No")])

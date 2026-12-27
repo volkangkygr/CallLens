@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+
 from firebase_admin import firestore
 
 from core.firebase import get_firestore
@@ -118,6 +120,21 @@ def _clean_code(value: object) -> str | None:
     return cleaned
 
 
+def _iso_datetime(value: object) -> str | None:
+    if not isinstance(value, datetime):
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc).isoformat()
+    return value.isoformat()
+
+
+def _creation_sort_key(item: dict) -> tuple:
+    created = item.get("createdAt")
+    if isinstance(created, str) and created:
+        return (0, created, item["representativeId"])
+    return (1, item["representativeId"])
+
+
 def _public_record(company_id: str, representative_id: str, data: dict) -> dict:
     name = data.get("name")
     if not isinstance(name, str) or not name.strip():
@@ -137,6 +154,7 @@ def _public_record(company_id: str, representative_id: str, data: dict) -> dict:
         "fullName": name,
         "employeeCode": code,
         "isActive": representative_is_active(data),
+        "createdAt": _iso_datetime(data.get("createdAt")),
     }
 
 
@@ -159,7 +177,7 @@ class RepresentativesRepository:
             if not isinstance(name, str) or not name.strip():
                 continue
             items.append(_public_record(company_id, representative_id, data))
-        items.sort(key=lambda item: item["representativeId"])
+        items.sort(key=_creation_sort_key)
         return items
 
     def get_record(self, company_id: str, representative_id: str) -> dict | None:

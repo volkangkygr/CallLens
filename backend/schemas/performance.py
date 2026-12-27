@@ -38,7 +38,9 @@ class PerformanceResponse(BaseModel):
     changedItemCount: int = 0
     averageScoreDeviation: float | None = None
     measuredCallCount: int = 0
-    medianActiveSeconds: float | None = None
+    averageActiveSeconds: float | None = None
+    recordingMeasuredCallCount: int = 0
+    averageRecordingDurationSeconds: float | None = None
     nfr10ThresholdSeconds: int = 900
     nfr10ExceededCount: int = 0
     selectedRepresentativeId: str | None = None

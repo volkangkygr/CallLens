@@ -1,6 +1,13 @@
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+from google.api_core import exceptions as google_exceptions
+
 from core.firebase import get_firestore
 from repositories.evaluations import evaluation_id_for
 from repositories.representatives import list_representative_records
+
+_BATCH_GET_ALL = 500
+_ITEMS_WORKERS = 12
 
 
 def load_company_performance(company_id: str, *, include_criteria: bool = True) -> dict:
@@ -10,6 +17,7 @@ def load_company_performance(company_id: str, *, include_criteria: bool = True) 
     for record in list_representative_records(company_id):
         representatives.append({**record, "companyId": company_id})
     calls: list[dict] = []
+    pending_deep: list[tuple[int, object, int]] = []
     for document in company.collection("calls").stream():
         data = document.to_dict() or {}
         call_id = data.get("callId") or document.id
@@ -26,6 +34,14 @@ def load_company_performance(company_id: str, *, include_criteria: bool = True) 
             or not isinstance(revision, int)
         ):
             continue
+        if include_criteria and _needs_criteria_items(data):
+            evaluation = None
+            pending_deep.append((len(calls), document.reference, revision))
+        elif include_criteria:
+            evaluation = _evaluation_from_call(data, revision)
+        else:
+            evaluation = _evaluation_from_call(data, revision)
+        telemetry = _telemetry_fields(data)
         calls.append(
             {
                 "companyId": company_id,
@@ -34,20 +50,74 @@ def load_company_performance(company_id: str, *, include_criteria: bool = True) 
                 "callDate": call_date,
                 "processingStatus": status,
                 "roleRevision": revision,
-                "evaluation": (
-                    _current_evaluation(document.reference, revision)
-                    if include_criteria
-                    else _evaluation_from_call(data, revision)
-                ),
+                "evaluation": evaluation,
                 **_csat_fields(data),
-                **_telemetry_fields(data),
+                **telemetry,
             }
         )
+    if include_criteria and pending_deep:
+        _hydrate_evaluations(database, calls, pending_deep)
     return {
         "representatives": representatives,
         "calls": calls,
         "criteriaIncluded": include_criteria,
     }
+
+
+def _needs_criteria_items(data: dict) -> bool:
+    """Matches _eligible() prerequisites on the call document (items only matter for eligible calls)."""
+    if data.get("processingStatus") != "Completed":
+        return False
+    return data.get("evaluationStatus") == "Final"
+
+
+def _hydrate_evaluations(
+    database,
+    calls: list[dict],
+    pending: list[tuple[int, object, int]],
+) -> None:
+    refs = []
+    meta: list[tuple[int, int, object]] = []
+    for call_index, call_ref, revision in pending:
+        evaluation_ref = call_ref.collection("evaluations").document(evaluation_id_for(revision))
+        refs.append(evaluation_ref)
+        meta.append((call_index, revision, evaluation_ref))
+
+    snapshots: dict[str, object] = {}
+    for offset in range(0, len(refs), _BATCH_GET_ALL):
+        for snapshot in database.get_all(refs[offset : offset + _BATCH_GET_ALL]):
+            snapshots[snapshot.reference.path] = snapshot
+
+    to_load: list[tuple[int, int, object, dict]] = []
+    for call_index, revision, evaluation_ref in meta:
+        snapshot = snapshots.get(evaluation_ref.path)
+        if snapshot is None or not snapshot.exists:
+            calls[call_index]["evaluation"] = None
+            continue
+        data = snapshot.to_dict() or {}
+        if data.get("roleRevision") != revision:
+            calls[call_index]["evaluation"] = None
+            continue
+        to_load.append((call_index, revision, evaluation_ref, data))
+
+    if not to_load:
+        return
+
+    items_by_index: dict[int, list[dict]] = {}
+    with ThreadPoolExecutor(max_workers=_ITEMS_WORKERS) as pool:
+        future_map = {
+            pool.submit(_items, evaluation_ref): (call_index, revision, data)
+            for call_index, revision, evaluation_ref, data in to_load
+        }
+        for future in as_completed(future_map):
+            call_index, revision, data = future_map[future]
+            try:
+                items_by_index[call_index] = future.result()
+            except google_exceptions.GoogleAPIError:
+                items_by_index[call_index] = []
+
+    for call_index, revision, _evaluation_ref, data in to_load:
+        calls[call_index]["evaluation"] = _evaluation_record(revision, data, items_by_index[call_index])
 
 
 def _evaluation_from_call(data: dict, revision: int) -> dict | None:
@@ -70,6 +140,10 @@ def _current_evaluation(call_ref, revision: int) -> dict | None:
     data = snapshot.to_dict() or {}
     if data.get("roleRevision") != revision:
         return None
+    return _evaluation_record(revision, data, _items(evaluation_ref))
+
+
+def _evaluation_record(revision: int, data: dict, items: list[dict]) -> dict:
     status = data.get("status")
     if status not in {"Provisional", "Final"}:
         status = None
@@ -77,7 +151,7 @@ def _current_evaluation(call_ref, revision: int) -> dict | None:
         "roleRevision": revision,
         "status": status,
         "currentScore": _score(data.get("currentScore")),
-        "items": _items(evaluation_ref),
+        "items": items,
     }
 
 
@@ -130,6 +204,7 @@ def _telemetry_fields(data: dict) -> dict:
         "activeSeconds": _duration(data.get("activeSeconds")),
         "queueWaitSeconds": _duration(data.get("queueWaitSeconds")),
         "endToEndSeconds": _duration(data.get("endToEndSeconds")),
+        "recordingDurationSeconds": _duration(data.get("recordingDurationSeconds")),
     }
 
 

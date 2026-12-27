@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useOutletContext, useSearchParams } from "react-router-dom";
 import { ChevronDown, ChevronRight, MoreHorizontal, SlidersHorizontal } from "lucide-react";
 import { apiRequest } from "../api";
-import { publishCatalog, readCatalog } from "../catalog";
+import { publishCatalog } from "../catalog";
 import { EMPTY_FILTERS, filterCalls, prioritizeCalls, representativeOptions, sortCalls, summarizeCalls } from "../callFilter";
 import { callsToCsv, downloadCsv } from "../csvExport";
 import EmptyState from "../components/EmptyState";
@@ -116,8 +116,8 @@ export default function CallsPage() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const filters = useMemo(() => filtersFromParams(params), [params]);
-  const [calls, setCalls] = useState(() => readCatalog().calls);
-  const [loading, setLoading] = useState(() => readCatalog().calls.length === 0);
+  const [calls, setCalls] = useState([]);
+  const [loading, setLoading] = useState(true);
   const loadGateRef = useRef({ requestId: 0, inFlight: false });
   const [pageError, setPageError] = useState("");
   const [retryingId, setRetryingId] = useState("");
@@ -187,8 +187,7 @@ export default function CallsPage() {
     if (keepError) {
       setPageError(notice);
     }
-    const showLoading = readCatalog().calls.length === 0;
-    loadCalls({ summary: true, keepError, showLoading }).catch(() => {});
+    loadCalls({ summary: true, keepError, showLoading: true }).catch(() => {});
     return () => {
       loadGateRef.current.requestId += 1;
     };

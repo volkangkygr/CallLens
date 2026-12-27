@@ -53,6 +53,12 @@ export function subscribeCatalog(listener) {
   return () => listeners.delete(listener);
 }
 
+export function resetCatalog() {
+  store.calls = [];
+  store.representatives = [];
+  emit();
+}
+
 function fold(value) {
   return String(value ?? "").toLocaleLowerCase("tr-TR");
 }
